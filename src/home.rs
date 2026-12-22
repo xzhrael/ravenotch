@@ -82,7 +82,6 @@ impl App {
                 ("idleDate", "Day and date"),
                 ("idleMedia", "Playing media"),
                 ("musicMotion", "Animate playback bars"),
-                ("idleLyrics", "Synced lyrics"),
                 ("idleTimer", "Focus countdown"),
             ],
         );

@@ -249,17 +249,7 @@ impl App {
         }
     }
 
-    pub fn current_line(&self) -> Option<usize> {
-        if !self.show_lyrics || !self.track.playing {
-            return None;
-        }
-        let pos = self.track.position * 1000 + self.last_pos.elapsed().as_millis() as i64;
-        self.lyric_lines
-            .iter()
-            .rposition(|(time, _)| *time >= 0 && *time <= pos)
-    }
-
-    pub fn compact_ui(&self, ui: &Ui, r: Rect, lyric: Option<usize>) {
+    pub fn compact_ui(&self, ui: &Ui, r: Rect) {
         let p = ui.painter();
         let y = r.center().y;
         let music = self.compact_music();
@@ -318,10 +308,10 @@ impl App {
                 ACCENT,
             );
         }
-        self.compact_text(ui, r, lyric);
+        self.compact_text(ui, r);
     }
 
-    pub fn compact_text(&self, ui: &Ui, r: Rect, lyric: Option<usize>) {
+    fn compact_text(&self, ui: &Ui, r: Rect) {
         let ctx = ui.ctx();
         let p = ui.painter();
         let y = r.center().y;
@@ -372,18 +362,9 @@ impl App {
             ));
             return;
         }
-        if let Some(i) = lyric {
-            let text = &self.lyric_lines[i].1;
-            let max = if self.compact_timer() {
-                r.width() - 156.
-            } else {
-                r.width() - 136.
-            };
-            let mut job = text::LayoutJob::simple_singleline(text.clone(), regular(13.5), TEXT);
-            job.wrap.max_width = max.max(10.);
-            job.wrap.max_rows = 1;
-            job.wrap.overflow_character = Some('…');
-            let galley = p.layout_job(job);
+        if self.compact_music() {
+            let max = r.width() - if self.compact_timer() { 156. } else { 134. };
+            let galley = widgets::fitted(p, &self.track.title, semi(13.), TEXT, max);
             p.galley(
                 pos2(
                     r.left() + 64. + (max - galley.size().x) * 0.5,
@@ -392,9 +373,8 @@ impl App {
                 galley,
                 TEXT,
             );
-            ctx.request_repaint_after(Duration::from_millis(300));
         } else if self.compact_timer() {
-            let x = r.left() + if self.compact_music() { 80. } else { 40. };
+            let x = r.left() + 40.;
             let c = pos2(x, y);
             let phase = self.state["phase"].as_u64().unwrap_or(0) as usize;
             let fraction = self.remaining() as f32
@@ -409,9 +389,6 @@ impl App {
                     .collect(),
                 Stroke::new(2_f32, ACCENT),
             ));
-            if self.compact_music() && r.width() < 268. {
-                return;
-            }
             p.text(
                 c + vec2(16., 0.),
                 Align2::LEFT_CENTER,

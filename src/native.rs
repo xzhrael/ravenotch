@@ -201,6 +201,10 @@ fn emit(e: Event) {
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
     match msg {
         WM_HOTKEY => emit(Event::Toggle),
+        WM_LBUTTONUP => emit(Event::PointerUp(pos2(
+            l as i16 as f32,
+            (l >> 16) as i16 as f32,
+        ))),
         WM_CLIPBOARDUPDATE => {
             if let Some(t) = clipboard(h) {
                 emit(Event::Clip(t))

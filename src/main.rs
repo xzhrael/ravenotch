@@ -98,6 +98,7 @@ fn load(data: &[u8]) -> Option<Value> {
     Some(s)
 }
 enum Event {
+    PointerUp(Pos2),
     Toggle,
     Open,
     Settings,
@@ -205,6 +206,7 @@ impl App {
         }
         let player = media::worker(tx.clone(), ctx);
         let page = HOME;
+        let show_lyrics = state["autoLyrics"] == true;
         Self {
             notifications: Default::default(),
             h,
@@ -251,7 +253,7 @@ impl App {
             agenda: Default::default(),
             web: Default::default(),
             timer_note: String::new(),
-            show_lyrics: false,
+            show_lyrics,
             lyric_lines: vec![],
             last_pos: Instant::now(),
             key_ok,
@@ -354,6 +356,7 @@ impl App {
         while let Ok(evt) = self.rx.try_recv() {
             match evt {
                 Event::Toggle => self.set_open(ctx, !self.open),
+                Event::PointerUp(p) => self.notifications.pointer_up(p / ctx.pixels_per_point()),
                 Event::Open => self.set_open(ctx, true),
                 Event::Dismiss => self.set_open(ctx, false),
                 Event::Settings => {
@@ -373,15 +376,22 @@ impl App {
                     }
                 }
                 Event::Media(t, art) => {
-                    if t.title != self.track.title
+                    let changed = t.title != self.track.title
                         || t.artist != self.track.artist
-                        || t.source != self.track.source
-                    {
+                        || t.source != self.track.source;
+                    if changed {
                         self.cover =
                             art.map(|a| ctx.load_texture("cover", a, TextureOptions::LINEAR));
-                        self.web.reset(2);
-                        self.lyric_lines.clear();
                         ctx.animate_value_with_time("track".into(), 0., 0.);
+                    }
+                    if changed
+                        || (!self.web.local_lyrics
+                            && (t.album != self.track.album
+                                || t.duration.abs_diff(self.track.duration) > 2))
+                    {
+                        self.web.reset(2);
+                        self.web.local_lyrics = false;
+                        self.lyric_lines.clear();
                     }
                     self.track = t;
                     self.last_pos = Instant::now();
@@ -470,6 +480,7 @@ impl App {
 
     fn update(&mut self, ctx: &Context) {
         self.events(ctx);
+        self.auto_lyrics(ctx);
         let motion = self.motion_enabled();
         if motion != self.motion {
             self.motion = motion;
@@ -592,22 +603,9 @@ impl App {
         } else {
             COMPACT_HEIGHT
         };
-        let lyric = self
-            .current_line()
-            .filter(|_| music && self.state["idleLyrics"] != false);
         let idle = self.idle_width(scale);
         let compact = if music {
-            let minimum = if lyric.is_some() {
-                if timer {
-                    225.
-                } else {
-                    185.
-                }
-            } else if timer {
-                184.
-            } else {
-                128.
-            };
+            let minimum = if timer { 230. } else { 194. };
             (idle + self.centimeter / scale).max(minimum)
         } else if timer {
             246. + if self.state["idleDate"] == false {
@@ -697,10 +695,10 @@ impl App {
                     self.body(&mut content);
                 } else if self.open || banner.is_some() {
                     ui.multiply_opacity((1. - t / 0.28).max(0.));
-                    self.compact_ui(ui, rect, lyric);
+                    self.compact_ui(ui, rect);
                 } else if self.hidden {
                     ui.multiply_opacity((1. - t / 0.45).max(0.));
-                    self.compact_ui(ui, rect, lyric);
+                    self.compact_ui(ui, rect);
                 } else {
                     let resp = ui
                         .interact(rect, "compact-open".into(), Sense::click())
@@ -709,7 +707,7 @@ impl App {
                         WidgetInfo::labeled(WidgetType::Button, true, "Open Ravenotch")
                     });
                     ui.multiply_opacity((1. - t / 0.45).max(0.));
-                    self.compact_ui(ui, rect, lyric);
+                    self.compact_ui(ui, rect);
                     if resp.has_focus() {
                         ui.painter().rect_stroke(
                             rect.shrink(1.5),

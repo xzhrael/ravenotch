@@ -1266,7 +1266,17 @@ impl App {
                     ACCENT,
                 ),
                 (1, "weather", "Open-Meteo weather", Icon::CloudSun, SKY),
-                (2, "lyrics", "LRCLIB lyrics", Icon::Music, PINK),
+                (
+                    2,
+                    "lyrics",
+                    if self.state["autoLyrics"] == true {
+                        "LRCLIB · Automatic lyrics"
+                    } else {
+                        "LRCLIB lyrics"
+                    },
+                    Icon::Music,
+                    PINK,
+                ),
             ];
             for (pos, (i, key, label, icon, color)) in entries.into_iter().enumerate() {
                 if pos > 0 {
@@ -1296,12 +1306,22 @@ impl App {
                 });
             }
         });
+        if self.state["autoLyrics"] != true {
+            ui.add_space(8.);
+            ui.label(plain("Auto lyrics sends titles and artists from Spotify and likely YouTube music sessions to LRCLIB. Browser detection can be imperfect.",13.,TEXT_2));
+            if widgets::fired(&widgets::button(ui, "Enable auto lyrics", Kind::Tinted)) {
+                self.enable_auto_lyrics();
+            }
+        }
         if let Some(i) = revoke {
             let keys = ["translation", "weather", "lyrics"];
             self.state[keys[i]] = json!(false);
             self.web.reset(i);
             if i == 2 {
-                self.lyric_lines.clear();
+                self.state["autoLyrics"] = json!(false);
+                if !self.web.local_lyrics {
+                    self.lyric_lines.clear();
+                }
             }
         }
     }

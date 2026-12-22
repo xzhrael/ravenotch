@@ -6,7 +6,7 @@ The app is written in Rust. It uses a small Win32 layered window and a software 
 
 ## What Ravenotch does
 
-At rest, Ravenotch is a black notch centered on the top edge of the selected display. It shows the local clock and date, and can expand to show active media playback, synced lyrics, or a running focus timer. Clicking the notch or pressing `Ctrl+Alt+Space` opens Home.
+At rest, Ravenotch is a black notch centered on the top edge of the selected display. It shows the local clock and date, active media playback, or a running focus timer. Clicking the notch or pressing `Ctrl+Alt+Space` opens Home.
 
 Home shows a large clock, a seven-day strip that opens Calendar on the chosen date, a weather summary, a quick note, today's tasks, media controls, and recent notifications. The top row has up to seven tabs. Planner groups Calendar, Tasks and Focus. System groups Control Center and System Monitor. Library groups File Shelf and Clipboard History. Media, Translate and Weather have their own tabs.
 
@@ -60,6 +60,12 @@ Ordinary activation always opens Home. File Shelf stays open while you select fi
 
 The tray menu has Open, Settings, and Quit. Closing the open panel returns it to the notch; Quit exits Ravenotch.
 
+### Automatic lyrics
+
+Choose **Media > Lyrics > Enable auto lyrics** or **Settings > Online services > Enable auto lyrics** once. Start a song on Spotify or YouTube. Ravenotch follows the playing Windows media session unless you select a player. It compares LRCLIB results by title, artist, album and duration. In **Media**, select **Lyrics** to show or hide the scrolling lyrics beside the player. The compact view keeps the cover, title and playback bars visible as the lyrics change.
+
+Windows can identify the browser without identifying the site. Ravenotch looks for music indicators such as a Topic channel, a VEVO channel or an official audio label. It may miss songs or mistake other browser media for music. **Find lyrics** searches the current track manually. **Open file** overrides online results for this song. Revoke LRCLIB access under **Settings > Online services**.
+
 ### Notifications
 
 Choose **Settings > Notifications > Preview** to try the animation and reply field locally. Turn on **Notifications** to show new Windows notifications in the notch. This is off by default. Windows must allow notification access. Ravenotch reads new entries in Notification Center, including entries that may have silent banners. It does not suppress the original Windows banner.
@@ -68,7 +74,9 @@ Previews wait while a page is open and close after ten seconds by default. Under
 
 History holds up to 5, 10 or 20 notifications in memory, including existing Windows notifications when the listener starts. Select **Off** to stop keeping history. Clearing the list only affects Ravenotch for the current session.
 
-Quick replies are experimental. Click the preview to open the reply field when Windows UI Automation exposes a matching visible notification with a text field and a Send or Reply button (English or Indonesian). Press Enter or select **Send** while the original banner is still available. If the banner expires, check the conversation in the source app. Ravenotch does not save messages or drafts to disk.
+Click an incoming preview to draft a reply. If **Copy** appears, paste the draft into the source app and send it there. Copying places the draft on the system clipboard, where clipboard history may retain it. Ravenotch does not save drafts to disk.
+
+Direct replies are experimental. When Windows exposes a matching visible notification with an input and a Send or Reply button (English or Indonesian), press Enter or select **Send** while the original banner is available. If sending is unconfirmed, check the conversation before sending again.
 
 ### Settings
 
@@ -76,7 +84,7 @@ Under **General**, **Hide in fullscreen** hides the panel when a fullscreen wind
 
 Settings opens in a separate window. Changes apply immediately. Close the window with Escape or the title bar to keep Ravenotch running. Under **Pages**, drag features to reorder them or use the switches to hide them. The first visible feature in each group determines the tab position.
 
-In **Appearance > Panel style**, choose **Attached notch** or **Floating island**. The floating style rounds all four corners and leaves eight points above the compact panel. The lower gap is four physical pixels smaller. Attached mode leaves two physical pixels below it. Turning off **Compact view > Day and date** adds approximately one centimeter to the previous date-hidden width, based on the monitor's reported pixel density. Playback adds about one centimeter to the idle width, with extra space when needed for lyrics and the focus timer.
+In **Appearance > Panel style**, choose **Attached notch** or **Floating island**. The floating style rounds all four corners and leaves eight points above the compact panel. The lower gap is four physical pixels smaller. Attached mode leaves two physical pixels below it. Turning off **Compact view > Day and date** adds approximately one centimeter to the previous date-hidden width, based on the monitor's reported pixel density. Playback adds about one centimeter to the idle width, with extra space when needed for the title and focus timer.
 
 ## Features
 
@@ -107,7 +115,7 @@ Local data lives in `%LOCALAPPDATA%\Ravenotch`:
 - `Shelf\` stores independent copies of files added to File Shelf. Removing a shelf copy does not touch the original file.
 - `state.bak` is created when an existing state file cannot be read, so the previous data remains available.
 
-Clipboard entries, translation text and results, lyrics, the LRCLIB contact field, and live weather data stay in memory for the current session and are not written to `state.json`. Clipboard history is off until you enable it. Text copied from apps that mark it to be excluded from clipboard history is ignored.
+Clipboard entries, translation text and results, lyrics, and live weather data stay in memory for the current session and are not written to `state.json`. Clipboard history is off until you enable it. Text copied from apps that mark it to be excluded from clipboard history is ignored.
 
 Online features send data only when used:
 
@@ -115,9 +123,9 @@ Online features send data only when used:
 | --- | --- | --- | --- |
 | [MyMemory](https://mymemory.translated.net/) | After you pause typing for one second on Translate, or press Translate again | Text to translate, up to 500 bytes, and the selected language pair | [Usage limits](https://mymemory.translated.net/doc/usagelimits.php) |
 | [Open-Meteo](https://open-meteo.com/) | When you search for a city, and to refresh its forecast while Weather is open | City search text, or selected coordinates | [Terms](https://open-meteo.com/en/terms) and [license](https://creativecommons.org/licenses/by/4.0/) |
-| [LRCLIB](https://lrclib.net/) | When you press Find lyrics | Artist, track title, album and duration when available, plus the contact email or project URL you enter | [API notes](https://lrclib.net/docs.txt) |
+| [LRCLIB](https://lrclib.net/) | On manual search or when a song starts with auto lyrics enabled | Artist and song title, plus Ravenotch's version and project URL | [API notes](https://lrclib.net/docs.txt) |
 
-The LRCLIB contact field is kept only in memory for the current session and is cleared when the app exits. Weather data is attributed to Open-Meteo in the Weather page. Review each provider's terms before using these features or redistributing builds that include them.
+Album and duration matching happens locally. Weather data is attributed to Open-Meteo in the Weather page. Review each provider's terms before using these features or redistributing builds that include them.
 
 ## Build from source
 

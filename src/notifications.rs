@@ -70,10 +70,26 @@ struct Banner {
     sending: bool,
     failed: bool,
     composing: bool,
+    checking: bool,
+    copied: bool,
+    pointer_up: Option<Pos2>,
+}
+
+impl Banner {
+    fn can_compose(&self, policy: Policy) -> bool {
+        policy.replies
+            && policy.details
+            && !self.composing
+            && (self.message.reply || self.message.id != (0, 0))
+    }
+    fn copy_only(&self) -> bool {
+        !self.message.reply || self.failed
+    }
 }
 
 enum Command {
     Refresh,
+    Check(Message),
     Send((u32, i64), String),
     Stop,
 }
@@ -81,6 +97,7 @@ enum Command {
 enum Update {
     History(VecDeque<Message>),
     Incoming(Message),
+    Checked((u32, i64), bool),
     Sent((u32, i64), bool),
     Unavailable,
 }
@@ -181,6 +198,17 @@ fn listen(tx: Sender<Command>, rx: Receiver<Command>, post: impl Fn(Update)) -> 
     loop {
         match rx.recv_timeout(interval) {
             Ok(Command::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(Command::Check(message)) => {
+                let id = message.id;
+                let target = reply::find(&message);
+                let available = target.is_some();
+                if let Some(target) = target {
+                    targets.retain(|(key, _)| *key != id);
+                    targets.push_front((id, target));
+                    targets.truncate(6);
+                }
+                post(Update::Checked(id, available));
+            }
             Ok(Command::Send(id, text)) => {
                 let result = targets
                     .iter()
@@ -257,6 +285,11 @@ impl Worker {
 }
 
 impl Inbox {
+    pub fn pointer_up(&mut self, p: Pos2) {
+        if let Some(b) = self.current.as_mut().filter(|b| b.can_compose(self.policy)) {
+            b.pointer_up = Some(p);
+        }
+    }
     pub fn configure(&mut self, state: &Value) {
         let policy = Policy {
             duration: Duration::from_secs(
@@ -361,7 +394,7 @@ impl Inbox {
         self.current.as_ref().map(|b| {
             let base = if b.message.body.is_empty() { 75. } else { 101. };
             base + if b.composing {
-                if b.failed {
+                if b.copy_only() {
                     73.
                 } else {
                     47.
@@ -405,6 +438,16 @@ impl Inbox {
                     }
                     self.pending.push_back(m);
                 }
+                Update::Checked(id, available) => {
+                    if let Some(b) = self
+                        .current
+                        .as_mut()
+                        .filter(|b| b.message.id == id && b.checking)
+                    {
+                        b.checking = false;
+                        b.message.reply = available;
+                    }
+                }
                 Update::Sent(id, ok) => {
                     if let Some(b) = self.current.as_mut().filter(|b| b.message.id == id) {
                         if ok {
@@ -440,6 +483,9 @@ impl Inbox {
                 message,
                 until: now + self.policy.duration,
                 composing: false,
+                checking: false,
+                copied: false,
+                pointer_up: None,
                 draft: String::new(),
                 sending: false,
                 failed: false,
@@ -488,10 +534,14 @@ impl Inbox {
             ui.add(Label::new(plain(&b.message.body, 14., TEXT_2)).truncate());
         }
         let mut activate = false;
-        if b.message.reply && !b.composing {
-            let hit = Rect::from_min_max(pos2(inset - 10., 0.), pos2(width - inset - 36., height));
+        if b.can_compose(self.policy) {
+            let hit = Rect::from_min_max(pos2(inset - 10., 0.), pos2(width - inset + 10., height));
             let reply = ui
-                .interact(hit, ui.id().with("compose"), Sense::click())
+                .interact(
+                    Rect::from_min_max(hit.min, pos2(rect.right() - 36., hit.bottom())),
+                    ui.id().with("compose"),
+                    Sense::click(),
+                )
                 .on_hover_cursor(CursorIcon::PointingHand);
             reply.widget_info(|| {
                 WidgetInfo::labeled(WidgetType::Button, true, "Reply to notification")
@@ -504,38 +554,64 @@ impl Inbox {
                     StrokeKind::Inside,
                 );
             }
-            let clicked = ui.input(|i| {
-                i.pointer.primary_clicked()
-                    && i.pointer.interact_pos().is_some_and(|p| hit.contains(p))
-            });
+            let in_body =
+                |p: Pos2| hit.contains(p) && (p.x < rect.right() - 36. || p.y > rect.top() + 32.);
+            let clicked = b.pointer_up.take().is_some_and(in_body)
+                || ui.input(|i| {
+                    i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(in_body)
+                });
             if !close && (clicked || widgets::fired(&reply)) {
                 b.composing = true;
+                if !b.message.reply {
+                    b.checking = self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|w| w.tx.send(Command::Check(b.message.clone())).is_ok());
+                }
                 activate = true;
+                ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
                 ui.ctx().request_repaint();
             }
         }
         if b.composing {
             ui.add_space(8.);
+            let copy_only = b.copy_only();
             ui.horizontal(|ui| {
                 let field = widgets::field(
                     ui,
                     "reply",
                     &mut b.draft,
-                    "Reply",
-                    ui.available_width() - 69.,
+                    if copy_only { "Draft reply" } else { "Reply" },
+                    ui.available_width() - 77.,
                     1000,
                 );
                 if activate {
                     field.request_focus();
                 }
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let ready = !b.draft.trim().is_empty() && !b.sending && !b.failed;
+                if field.changed() {
+                    b.copied = false;
+                }
+                let enter = !copy_only
+                    && !activate
+                    && field.lost_focus()
+                    && ui.input(|i| i.key_pressed(Key::Enter));
+                let ready = !b.draft.trim().is_empty() && !b.sending && !b.checking;
                 let send = ui
                     .add_enabled_ui(ready, |ui| {
-                        widgets::fired(&widgets::button(ui, "Send", Kind::Primary))
+                        widgets::fired(&widgets::button(
+                            ui,
+                            if copy_only { "Copy" } else { "Send" },
+                            Kind::Primary,
+                        ))
                     })
                     .inner;
                 if ready && (send || enter) {
+                    if copy_only {
+                        ui.ctx().copy_text(b.draft.clone());
+                        b.copied = true;
+                        ui.ctx().request_repaint();
+                        return;
+                    }
                     if b.message.id == (0, 0) {
                         b.message.title = "Local reply preview".into();
                         b.message.body = std::mem::take(&mut b.draft);
@@ -552,9 +628,17 @@ impl Inbox {
                     b.failed = !b.sending;
                 }
             });
-            if b.failed {
+            if copy_only {
                 ui.label(plain(
-                    "Couldn’t confirm send. Check the conversation in the app.",
+                    if b.checking {
+                        "Checking for a reply action…"
+                    } else if b.copied {
+                        "Copied. Paste your reply in the app."
+                    } else if b.failed {
+                        "Send unconfirmed. Check the chat before pasting."
+                    } else {
+                        "Direct reply unavailable. Copy and paste into the app."
+                    },
                     12.,
                     TEXT_2,
                 ));
@@ -569,6 +653,56 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_opens_and_focuses_replies_or_drafts_unless_disabled() {
+        for (local, policy, opens) in [
+            (true, json!({}), true),
+            (false, json!({}), true),
+            (false, json!({"quickReplies":false}), false),
+            (false, json!({"showDetails":false}), false),
+        ] {
+            let mut inbox = Inbox::default();
+            let ctx = Context::default();
+            theme::install(&ctx, false);
+            inbox.configure(&policy);
+            if local {
+                inbox.preview();
+            } else {
+                inbox.pending.push_back(Message {
+                    id: (1, 1),
+                    app: "Mail".into(),
+                    title: "Test".into(),
+                    body: "Example".into(),
+                    ..Default::default()
+                });
+            }
+            let pos = pos2(306., 55.);
+            for press in [None, Some(true), Some(false), None] {
+                let mut raw = RawInput::default();
+                raw.events.push(egui::Event::PointerMoved(pos));
+                if let Some(pressed) = press {
+                    raw.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::default(),
+                    });
+                }
+                let _ = ctx.run(raw, |ctx| {
+                    inbox.update(ctx, false, false, false);
+                    CentralPanel::default()
+                        .show(ctx, |ui| inbox.show(ui, 612., inbox.height().unwrap(), 1.));
+                });
+            }
+            let b = inbox.current.as_ref().unwrap();
+            assert_eq!(b.composing, opens);
+            assert_eq!(ctx.wants_keyboard_input(), opens);
+            if opens {
+                assert_eq!(b.copy_only(), !local);
+            }
+        }
+    }
 
     #[test]
     fn privacy_applies_to_existing_history_and_previews() {

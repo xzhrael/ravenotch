@@ -17,7 +17,7 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub playing: bool,
-    pub position: i64,
+    pub position_ms: i64,
     pub duration: i64,
     pub controls: [bool; 4],
     pub error: String,
@@ -57,6 +57,13 @@ pub fn radios() -> [String; 2] {
 fn source(s: &Session) -> String {
     s.SourceAppUserModelId().unwrap_or_default().to_string()
 }
+fn playing(s: &Session) -> bool {
+    s.GetPlaybackInfo()
+        .and_then(|info| info.PlaybackStatus())
+        .is_ok_and(|status| {
+            status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+        })
+}
 fn art(props: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<ColorImage> {
     let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
     let size = stream.Size().ok()?;
@@ -82,21 +89,21 @@ fn read(
     cmd: Command,
 ) -> windows::core::Result<(Track, Option<ColorImage>)> {
     let mut tr = Track::default();
-    let mut selected = None;
+    let mut selected = if chosen.is_empty() {
+        m.GetCurrentSession().ok()
+    } else {
+        None
+    };
+    let mut need_active = chosen.is_empty() && !selected.as_ref().is_some_and(playing);
     for s in m.GetSessions()? {
         let name = source(&s);
-        if name == chosen {
+        if (!chosen.is_empty() && name == chosen) || (need_active && playing(&s)) {
             selected = Some(s);
+            need_active = false;
         }
         tr.apps.push(name);
     }
-    let Some(s) = selected.or_else(|| {
-        if chosen.is_empty() {
-            m.GetCurrentSession().ok()
-        } else {
-            None
-        }
-    }) else {
+    let Some(s) = selected else {
         return Ok((tr, None));
     };
     tr.source = source(&s);
@@ -126,14 +133,17 @@ fn read(
     ];
     if let Ok(t) = s.GetTimelineProperties() {
         tr.duration = t.EndTime()?.Duration / 10_000_000;
-        tr.position = t.Position()?.Duration / 10_000_000;
+        tr.position_ms = t.Position()?.Duration / 10_000;
         if tr.playing {
-            let stamp = t.LastUpdatedTime()?.UniversalTime / 10_000_000 - 11644473600;
+            let stamp = t.LastUpdatedTime()?.UniversalTime / 10_000 - 11644473600000;
             if stamp > 0 {
-                tr.position += (now() - stamp).max(0);
+                tr.position_ms += (Local::now().timestamp_millis() - stamp).max(0);
             }
         }
-        tr.position = tr.position.clamp(0, tr.duration.max(0));
+        tr.position_ms = tr.position_ms.max(0);
+        if tr.duration > 0 {
+            tr.position_ms = tr.position_ms.min(tr.duration * 1000);
+        }
     }
     let cover = if old.title != tr.title || old.artist != tr.artist || old.source != tr.source {
         art(&p)

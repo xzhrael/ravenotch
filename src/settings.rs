@@ -139,7 +139,7 @@ impl App {
                             self.choice(ui,"bannerSeconds","Preview duration",&["3 s","5 s","10 s","15 s","30 s"],&[3,5,10,15,30],10);
                             self.switches(ui,"Privacy",&[
                                 ("showDetails","Show titles and text in previews and history"),
-                                ("quickReplies","Allow replies to supported messages"),
+                                ("quickReplies","Allow reply drafts and supported direct replies"),
                             ]);
                             ui.label(plain("Turn off titles and text to show only the app name and disable replies. Windows controls its own banners separately.",13.,TEXT_2));
                             self.choice(ui,"historyLimit","History in memory",&["Off","5","10","20"],&[0,5,10,20],20);
