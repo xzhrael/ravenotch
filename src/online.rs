@@ -135,9 +135,13 @@ impl App {
         let tx = self.tx.clone();
         let ctx = ui.ctx().clone();
         let agent = if n == 2 {
-            format!("Ravenotch/0.1.0 ({})", self.web.contact.trim())
+            format!(
+                "Ravenotch/{} ({})",
+                env!("CARGO_PKG_VERSION"),
+                self.web.contact.trim()
+            )
         } else {
-            "Ravenotch/0.1.0".into()
+            concat!("Ravenotch/", env!("CARGO_PKG_VERSION")).into()
         };
         std::thread::spawn(move || {
             let result = if n == 2 {
@@ -1129,7 +1133,7 @@ fn plain_text() {
 #[test]
 #[ignore = "Sends public test data to the weather and translation services"]
 fn services() {
-    let agent = "Ravenotch/0.1.0";
+    let agent = concat!("Ravenotch/", env!("CARGO_PKG_VERSION"));
     let city = fetch(
         "https://geocoding-api.open-meteo.com/v1/search",
         &[("name", "Jakarta".into())],

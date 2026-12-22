@@ -23,7 +23,7 @@ The build requires Rust with the MSVC toolchain. Inno Setup 6 is required only t
 
 ## Install
 
-Download `Ravenotch-0.1.0-Setup-x64.exe` from the [latest release](../../releases/latest) and run it.
+Download `Ravenotch-0.2.0-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
 
 The installer:
 
@@ -37,6 +37,8 @@ Releases are not code-signed, so Windows SmartScreen may show a warning before t
 Uninstalling removes the application and its Start Menu shortcut. It keeps `%LOCALAPPDATA%\Ravenotch`, which contains settings and File Shelf copies. If the startup entry points to the copy being removed, the uninstaller removes that entry as well.
 
 ### Portable executable
+
+Download `Ravenotch-0.2.0-Portable-x64.zip`, extract both files into the same folder, and run `Ravenotch.exe`.
 
 The `Ravenotch.exe` produced by the build also runs on its own. Keep `Inter-OFL.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
 
@@ -156,7 +158,7 @@ The PowerShell scripts in `tests\` exercise the running app against an isolated 
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.1.0-Setup-x64.exe`; the build script ignores `dist\` and `target\`, so neither package is committed.
+The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.2.0-Setup-x64.exe`; the build script ignores `dist\` and `target\`, so neither package is committed.
 
 The installer definition is in `packaging\Ravenotch.iss`. It uses a stable application ID for upgrades and includes `Inter-OFL.txt` beside the installed executable.
 
