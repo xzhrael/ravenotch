@@ -64,7 +64,8 @@ pub fn seconds(ctx: &Context, secs: f32) -> f32 {
 }
 
 pub fn tween(ctx: &Context, id: impl std::hash::Hash, on: bool, secs: f32) -> f32 {
-    ctx.animate_bool_with_time(Id::new(id), on, seconds(ctx, secs))
+    let t = ctx.animate_bool_with_time(Id::new(id), on, seconds(ctx, secs));
+    t * t * (3. - 2. * t)
 }
 
 pub fn install(ctx: &Context, motion: bool) {

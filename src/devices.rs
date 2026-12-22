@@ -398,6 +398,7 @@ impl App {
                 ui.label(plain(text, 13., TEXT_2));
             } else {
                 ScrollArea::vertical()
+                    .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .id_salt(("device-list", k))
                     .max_height(220.)
                     .auto_shrink([false, true])

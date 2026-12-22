@@ -8,7 +8,7 @@ The app is written in Rust. It uses a small Win32 layered window and a software 
 
 At rest, Ravenotch is a black notch centered on the top edge of the selected display. It shows the local clock and date, and can expand to show active media playback, synced lyrics, or a running focus timer. Clicking the notch or pressing `Ctrl+Alt+Space` opens Home.
 
-Home shows a large clock, a seven-day strip that opens Calendar on the chosen date, a weather summary, a quick note, today's tasks, and media controls. Each feature also has its own page. You can reorder or hide pages in Settings, switch monitors, change the global shortcut, and enable launch at sign-in.
+Home shows a large clock, a seven-day strip that opens Calendar on the chosen date, a weather summary, a quick note, today's tasks, media controls, and recent notifications. The top row has up to seven tabs. Planner groups Calendar, Tasks and Focus. System groups Control Center and System Monitor. Library groups File Shelf and Clipboard History. Media, Translate and Weather have their own tabs.
 
 The window reserves 34 logical pixels at the top of the selected display, plus a 2 physical pixel gap below the compact notch. The open panel is 612 logical pixels wide and grows with its content up to 460 logical pixels high. Windows reduced-motion settings are honored, and idle rendering stops when nothing is changing.
 
@@ -40,25 +40,45 @@ Uninstalling removes the application and its Start Menu shortcut. It keeps `%LOC
 
 The `Ravenotch.exe` produced by the build also runs on its own. Keep `Inter-OFL.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
 
+The application icon is the original vector mark in `assets/icon.svg`, exported to a multi-resolution `assets/ravenotch.ico` with small sizes tuned for the tray. It is embedded in the executable, shortcuts, notification area, Settings title bar, and installer.
+
 ## Using Ravenotch
 
 | Action | How |
 | --- | --- |
 | Open Home | Click the compact notch or press `Ctrl+Alt+Space` |
-| Choose another shortcut key | Settings, then Global shortcut (`Space`, `N`, `R`, or `I`) |
+| Choose another shortcut key | Settings > General > Global shortcut (`Space`, `N`, `R`, or `I`) |
 | Close the open panel | Press `Esc`, or click outside if Collapse on focus loss is enabled |
 | Move between pages | Use the arrow buttons, or `Left` and `Right` outside a text field |
 | Open the tray menu | Right-click the Ravenotch icon in the notification area |
 | Add files to File Shelf | Drop files on the notch, or use Add files on File Shelf |
-| Open Settings from the tray | Tray menu, then Settings |
+| Open Settings | Select the gear on the panel or Settings in the tray menu |
 
-Ordinary activation always opens Home. Dropping files opens File Shelf, and the tray Settings command opens Settings directly.
+Ordinary activation always opens Home. File Shelf stays open while you select files in Explorer. Drop files onto the panel to save local copies. Scroll panel content with the mouse wheel or touchpad. The tray Settings command opens Settings directly.
 
 The tray menu has Open, Settings, and Quit. Closing the open panel returns it to the notch; Quit exits Ravenotch.
 
-## Pages
+### Notifications
 
-| Page | What it does |
+Choose **Settings > Notifications > Preview** to try the animation and reply field locally. Turn on **Notifications** to show new Windows notifications in the notch. This is off by default. Windows must allow notification access. Ravenotch reads new entries in Notification Center, including entries that may have silent banners. It does not suppress the original Windows banner.
+
+Previews wait while a page is open and close after ten seconds by default. Under **Notifications**, choose 3 to 30 seconds, turn off previews, mute them in fullscreen, hide message details, or disable replies. Hiding details also disables replies. Dismiss a preview with its close button or press Escape when Ravenotch has focus.
+
+History holds up to 5, 10 or 20 notifications in memory, including existing Windows notifications when the listener starts. Select **Off** to stop keeping history. Clearing the list only affects Ravenotch for the current session.
+
+Quick replies are experimental. Click the preview to open the reply field when Windows UI Automation exposes a matching visible notification with a text field and a Send or Reply button (English or Indonesian). Press Enter or select **Send** while the original banner is still available. If the banner expires, check the conversation in the source app. Ravenotch does not save messages or drafts to disk.
+
+### Settings
+
+Under **General**, **Hide in fullscreen** hides the panel when a fullscreen window covers the selected display. **Auto-hide when idle** is optional. Choose a delay from 2 seconds to 1 minute after the pointer leaves the compact panel. Hover over its usual position or the top edge of the selected monitor to bring it back. You can restrict reveal to the panel area or keep the panel visible during playback and focus sessions. Fullscreen hiding takes priority. The top margin stays reserved so maximized windows do not move when the panel reappears.
+
+Settings opens in a separate window. Changes apply immediately. Close the window with Escape or the title bar to keep Ravenotch running. Under **Pages**, drag features to reorder them or use the switches to hide them. The first visible feature in each group determines the tab position.
+
+In **Appearance > Panel style**, choose **Attached notch** or **Floating island**. The floating style rounds all four corners and leaves eight points above the compact panel. The lower gap is four physical pixels smaller. Attached mode leaves two physical pixels below it. Turning off **Compact view > Day and date** adds approximately one centimeter to the previous date-hidden width, based on the monitor's reported pixel density. Playback adds about one centimeter to the idle width, with extra space when needed for lyrics and the focus timer.
+
+## Features
+
+| Feature | What it does |
 | --- | --- |
 | Home | Clock, week strip, weather summary, quick note, tasks and events, and media controls |
 | Calendar | Month view with events, dated tasks, and an agenda for the selected day |

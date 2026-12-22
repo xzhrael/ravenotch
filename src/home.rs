@@ -8,78 +8,101 @@ impl App {
     pub fn compact_timer(&self) -> bool {
         self.timer_active() && self.state["idleTimer"] != false
     }
-    pub fn should_hide(&self) -> bool {
-        self.state["autoHide"] != false
-            && !self.forced
-            && native::fullscreen(self.h, self.display().rect)
+    pub fn should_hide(&mut self, scale: f32) -> bool {
+        if self.fullscreen && self.state["autoHide"] != false {
+            self.last_hover = Instant::now();
+            return true;
+        }
+        if self.state["idleHide"] != true
+            || self.dragging_files
+            || self.open
+            || self.notifications.height().is_some()
+            || (self.state["keepPlaying"] == true && (self.compact_music() || self.compact_timer()))
+            || native::hovering(
+                self.display().rect,
+                self.compact_width,
+                ((COMPACT_HEIGHT + if self.floating { 8. } else { 0. }) * scale).ceil() as i32,
+                if self.state["edgeReveal"] != false {
+                    (4. * scale).ceil() as i32
+                } else {
+                    0
+                },
+            )
+        {
+            self.last_hover = Instant::now();
+            return false;
+        }
+        self.last_hover.elapsed()
+            >= Duration::from_secs(self.state["idleSeconds"].as_u64().unwrap_or(5).clamp(2, 60))
     }
     pub fn motion_enabled(&self) -> bool {
         self.state["animations"] != false && native::motion()
     }
     pub fn appearance(&mut self, ui: &mut Ui) {
-        theme::title_row(ui, "Appearance & Behavior", |ui| {
-            if widgets::fired(&widgets::button(ui, "Done", Kind::Tinted)) {
-                self.preferences = false;
-            }
+        ui.horizontal(|ui| {
+            ui.label(plain("Panel style", 14., TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut style = usize::from(self.state["floating"] == true);
+                if let Some(i) = widgets::segmented(
+                    ui,
+                    "panel-style",
+                    &["Attached notch", "Floating island"],
+                    &mut style,
+                ) {
+                    self.state["floating"] = json!(i == 1);
+                    ui.ctx().request_repaint();
+                }
+            });
         });
-        ui.columns(2, |cols| {
-            self.switches(
-                &mut cols[0],
-                "Notch",
-                &[
-                    ("autoHide", "Auto-hide in fullscreen"),
-                    ("collapseOutside", "Collapse on focus loss"),
-                    ("animations", "Animation effects"),
-                    ("memorySaver", "Release idle memory"),
-                ],
-            );
-            self.switches(
-                &mut cols[0],
-                "Home",
-                &[
-                    ("homeWeather", "Weather"),
-                    ("homeTasks", "Tasks and events"),
-                    ("homeNote", "Quick note"),
-                    ("homeMedia", "Media controls"),
-                ],
-            );
-            self.switches(
-                &mut cols[1],
-                "Compact view",
-                &[
-                    ("idleClock", "24-hour clock"),
-                    ("idleDate", "Day and date"),
-                    ("idleMedia", "Playing media"),
-                    ("musicMotion", "Animate playback bars"),
-                    ("idleLyrics", "Synced lyrics"),
-                    ("idleTimer", "Focus countdown"),
-                ],
-            );
-            let ui = &mut cols[1];
-            ui.add_space(6.);
-            ui.label(plain(
-                "Media and Focus replace the clock. Releasing memory can slow reopening.",
-                12.,
-                TEXT_2,
-            ));
-            if crate::pages::link_row(ui, Icon::Monitor, INDIGO, "Windows visual effects") {
-                native::launch("ms-settings:easeofaccess-visualeffects");
-            }
-        });
+        ui.add_space(14.);
+        self.switches(ui, "Behavior", &[("animations", "Animation effects")]);
+        if crate::pages::link_row(ui, Icon::Monitor, INDIGO, "Windows visual effects") {
+            native::launch("ms-settings:easeofaccess-visualeffects");
+        }
     }
-    fn switches(&mut self, ui: &mut Ui, title: &str, rows: &[(&str, &str)]) {
+    pub fn home_settings(&mut self, ui: &mut Ui) {
+        self.switches(
+            ui,
+            "Show on Home",
+            &[
+                ("homeWeather", "Weather"),
+                ("homeTasks", "Tasks and events"),
+                ("homeNote", "Quick note"),
+                ("homeMedia", "Media controls"),
+                ("homeNotifications", "Recent notifications"),
+            ],
+        );
+    }
+    pub fn compact_settings(&mut self, ui: &mut Ui) {
+        self.switches(
+            ui,
+            "Clock and activities",
+            &[
+                ("idleClock", "24-hour clock"),
+                ("idleDate", "Day and date"),
+                ("idleMedia", "Playing media"),
+                ("musicMotion", "Animate playback bars"),
+                ("idleLyrics", "Synced lyrics"),
+                ("idleTimer", "Focus countdown"),
+            ],
+        );
+    }
+    pub fn switches(&mut self, ui: &mut Ui, title: &str, rows: &[(&str, &str)]) {
         section_label(ui, title);
         widgets::grouped(ui, |ui| {
             for (i, &(key, label)) in rows.iter().enumerate() {
                 if i > 0 {
                     widgets::separator(ui, 12.);
                 }
-                widgets::row(ui, 34., |ui| {
+                widgets::row(ui, 46., |ui| {
                     ui.add_space(10.);
                     ui.label(plain(label, 13., TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(9.);
-                        let mut enabled = self.state[key] != false;
+                        let mut enabled = match key {
+                            "idleHide" | "keepPlaying" => self.state[key] == true,
+                            _ => self.state[key] != false,
+                        };
                         if widgets::toggle(ui, &mut enabled, label).changed() {
                             self.state[key] = json!(enabled);
                             ui.ctx().request_repaint();
@@ -406,6 +429,9 @@ impl App {
                     }
                 });
             });
+        }
+        if self.state["homeNotifications"] != false {
+            self.notifications.history_ui(ui);
         }
         if let Some(n) = jump {
             self.go(ui.ctx(), n, 1.);

@@ -1,33 +1,114 @@
 use super::*;
 use crate::icons::{self, Icon};
 
-const SHORT: [&str; NAMES.len()] = [
-    "Calendar",
-    "Control",
-    "Media",
-    "Tasks",
-    "Focus",
-    "Shelf",
-    "Clipboard",
-    "Translate",
-    "Weather",
-    "System",
-    "Settings",
-    "Home",
-];
+pub fn group(page: usize) -> &'static str {
+    match page {
+        0 | 3 | 4 => "Planner",
+        1 | 9 => "System",
+        5 | 6 => "Library",
+        _ => NAMES[page],
+    }
+}
+
+fn visible_groups(pages: Vec<usize>) -> Vec<usize> {
+    let mut result = Vec::new();
+    for page in pages {
+        if !result.iter().any(|&p| group(p) == group(page)) {
+            result.push(page);
+        }
+    }
+    result
+}
+
+#[test]
+fn first_visible_feature_selects_group_position() {
+    assert_eq!(
+        visible_groups(vec![HOME, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
+        [HOME, 0, 1, 2, 5, 7, 8]
+    );
+    assert_eq!(visible_groups(vec![4, 9, HOME, 3, 6, 1]), [4, 9, HOME, 6]);
+    assert_eq!(visible_groups(vec![HOME]), [HOME]);
+}
 
 impl App {
+    pub fn groups(&self) -> Vec<usize> {
+        visible_groups(self.pages())
+    }
+
+    pub fn open_settings(&mut self, ctx: &Context) {
+        self.set_open(ctx, false);
+        self.request_settings = true;
+    }
+
+    pub fn group_navigation(&mut self, ui: &mut Ui) {
+        let pages: Vec<_> = self
+            .pages()
+            .into_iter()
+            .filter(|&n| group(n) == group(self.page))
+            .collect();
+        if pages.len() < 2 {
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.;
+            for &n in &pages {
+                let active = n == self.page;
+                let text = NAMES[n];
+                let width = ui
+                    .ctx()
+                    .fonts_mut(|f| f.layout_no_wrap(text.into(), semi(13.), TEXT).size().x);
+                let (rect, r) = ui.allocate_exact_size(vec2(width + 6., 28.), Sense::click());
+                let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                r.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, text));
+                let p = ui.painter();
+                p.text(
+                    rect.center() - vec2(0., 2.),
+                    Align2::CENTER_CENTER,
+                    text,
+                    semi(13.),
+                    if active || r.hovered() { TEXT } else { TEXT_2 },
+                );
+                if active {
+                    let id = ui.id().with(group(n));
+                    let x = spring::track(ui.ctx(), id.with("underline-x"), rect.left());
+                    let width = spring::track(ui.ctx(), id.with("underline-width"), rect.width());
+                    p.rect_filled(
+                        Rect::from_min_size(pos2(x, rect.bottom() - 2.), vec2(width, 2.)),
+                        1,
+                        ACCENT,
+                    );
+                }
+                if r.has_focus() {
+                    p.rect_stroke(
+                        rect,
+                        5,
+                        Stroke::new(1.5_f32, ACCENT_TEXT),
+                        StrokeKind::Inside,
+                    );
+                }
+                if widgets::fired(&r) && !active {
+                    let current = pages.iter().position(|&p| p == self.page);
+                    let next = pages.iter().position(|&p| p == n);
+                    self.go(ui.ctx(), n, if next > current { 1. } else { -1. });
+                }
+            }
+        });
+        ui.add_space(3.);
+    }
+
     pub fn navigation(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let pages = self.pages();
-        let index = pages.iter().position(|&n| n == self.page).unwrap_or(0);
-        let mut count = pages.len().min(6);
+        let pages = self.groups();
+        let index = pages
+            .iter()
+            .position(|&n| group(n) == group(self.page))
+            .unwrap_or(0);
+        let mut count = pages.len();
         let (tabs, labels, selected_idx) = loop {
             let first = index.saturating_sub(count / 2).min(pages.len() - count);
             let tabs = &pages[first..first + count];
-            let labels: Vec<_> = tabs.iter().map(|&n| SHORT[n]).collect();
-            if count == 1 || widgets::segmented_width(&ctx, &labels) <= ui.available_width() - 108.
-            {
+            let labels: Vec<_> = tabs.iter().map(|&n| group(n)).collect();
+            if count == 1 || widgets::tab_width(&ctx, &labels) <= ui.available_width() - 136. {
                 break (tabs, labels, index - first);
             }
             count -= 1;
@@ -35,11 +116,24 @@ impl App {
         let mut selected = selected_idx;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            if let Some(i) = widgets::segmented(ui, "nav-tabs", &labels, &mut selected) {
+            if let Some(i) = widgets::segments(
+                ui,
+                "nav-tabs",
+                &labels,
+                &mut selected,
+                13.,
+                if self.floating { 16 } else { 9 },
+            ) {
                 let dir = if i > selected_idx { 1. } else { -1. };
                 self.go(&ctx, tabs[i], dir);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::fired(
+                    &widgets::icon_button(ui, Icon::Gear, "Settings", 30.)
+                        .on_hover_text("Settings"),
+                ) {
+                    self.open_settings(&ctx);
+                }
                 let btn =
                     widgets::icon_button_state(ui, Icon::Ellipsis, "All Pages", 30., self.picker)
                         .on_hover_text("All Pages");
@@ -64,16 +158,17 @@ impl App {
     pub fn picker_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         theme::large_title(ui, "All Pages");
-        let pages = self.pages();
+        let pages = self.groups();
         let mut chosen = None;
         ScrollArea::vertical()
+            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
             .id_salt("picker-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.columns(2, |columns| {
                     for (idx, &n) in pages.iter().enumerate() {
                         let ui = &mut columns[idx % 2];
-                        let selected = n == self.page;
+                        let selected = group(n) == group(self.page);
                         let width = ui.available_width();
                         let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.), Sense::click());
                         let key = resp.has_focus()
@@ -84,7 +179,7 @@ impl App {
                         }
                         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                         let p = ui.painter().clone();
-                        p.rect_filled(rect, 10, CARD);
+                        p.rect_filled(rect, if self.floating { 16 } else { 10 }, CARD);
                         let hover = tween(&ctx, resp.id.with("hover"), resp.hovered(), 0.1);
                         if hover > 0.01 {
                             p.rect_filled(
@@ -117,7 +212,7 @@ impl App {
                         };
                         let galley = ctx.fonts_mut(|f| {
                             f.layout_no_wrap(
-                                NAMES[n].to_owned(),
+                                group(n).to_owned(),
                                 if selected { semi(14.) } else { regular(14.) },
                                 color,
                             )
@@ -136,7 +231,7 @@ impl App {
                                 ACCENT,
                             );
                         }
-                        let name = NAMES[n].to_owned();
+                        let name = group(n).to_owned();
                         resp.widget_info(|| {
                             WidgetInfo::selected(WidgetType::Button, true, selected, &name)
                         });
@@ -147,7 +242,7 @@ impl App {
                 });
             });
         if let Some(n) = chosen {
-            let current = pages.iter().position(|&p| p == self.page);
+            let current = pages.iter().position(|&p| group(p) == group(self.page));
             let target = pages.iter().position(|&p| p == n);
             let dir = if target > current { 1. } else { -1. };
             self.go(&ctx, n, dir);
@@ -314,6 +409,9 @@ impl App {
                     .collect(),
                 Stroke::new(2_f32, ACCENT),
             ));
+            if self.compact_music() && r.width() < 268. {
+                return;
+            }
             p.text(
                 c + vec2(16., 0.),
                 Align2::LEFT_CENTER,

@@ -16,8 +16,10 @@ mod devices;
 mod home;
 mod media;
 mod native;
+mod notifications;
 mod online;
 mod pages;
+mod settings;
 mod shelf;
 mod spring;
 mod strip;
@@ -30,6 +32,7 @@ use crate::widgets::Kind;
 const COMPACT_HEIGHT: f32 = 34.;
 const PANEL_WIDTH: f32 = 612.;
 const PANEL_HEIGHT: f32 = 464.;
+const ISLAND_PADDING: f32 = 11.;
 const HOME: usize = 11;
 const NAMES: [&str; 12] = [
     "Calendar",
@@ -110,6 +113,7 @@ enum Event {
     Stored(Result<PathBuf, String>),
 }
 struct App {
+    notifications: notifications::Inbox,
     h: native::Handle,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -120,7 +124,11 @@ struct App {
     layout: (isize, i32, i32),
     shape: Vec2,
     panel: spring::Panel,
+    visibility: spring::Visibility,
+    reveal: f32,
+    dragging_files: bool,
     radius: f32,
+    floating: bool,
     opacity: f32,
     open: bool,
     focused: bool,
@@ -130,7 +138,9 @@ struct App {
     page: usize,
     dir: f32,
     motion: bool,
-    forced: bool,
+    fullscreen: bool,
+    last_hover: Instant,
+    compact_width: i32,
     hidden: bool,
     track: media::Track,
     player: Sender<media::Command>,
@@ -138,7 +148,8 @@ struct App {
     source: String,
     shelf: shelf::Shelf,
     devices: devices::Panel,
-    preferences: bool,
+    request_settings: bool,
+    centimeter: f32,
     clips: Vec<String>,
     paused: bool,
     brightness: Option<u32>,
@@ -158,6 +169,17 @@ struct App {
     work_area: native::WorkArea,
 }
 impl App {
+    fn idle_width(&self, scale: f32) -> f32 {
+        match (
+            self.state["idleClock"] != false,
+            self.state["idleDate"] != false,
+        ) {
+            (true, true) => 212.,
+            (false, true) => 148.,
+            (true, false) => 118. + self.centimeter / scale,
+            _ => 96. + self.centimeter / scale,
+        }
+    }
     fn new(cc: &impl HasWindowHandle, ctx: Context) -> Self {
         let RawWindowHandle::Win32(win) = cc.window_handle().unwrap().as_raw() else {
             unreachable!()
@@ -184,6 +206,7 @@ impl App {
         let player = media::worker(tx.clone(), ctx);
         let page = HOME;
         Self {
+            notifications: Default::default(),
             h,
             state: state.clone(),
             last: state,
@@ -194,7 +217,11 @@ impl App {
             layout: (0, 0, 0),
             shape: Vec2::ZERO,
             panel: Default::default(),
+            visibility: Default::default(),
+            reveal: 1.,
+            dragging_files: false,
             radius: 20.,
+            floating: false,
             opacity: 0.,
             open: false,
             focused: false,
@@ -204,7 +231,9 @@ impl App {
             page,
             dir: 1.,
             motion,
-            forced: false,
+            fullscreen: false,
+            last_hover: Instant::now(),
+            compact_width: 212,
             hidden: false,
             track: Default::default(),
             player,
@@ -212,7 +241,8 @@ impl App {
             source: String::new(),
             shelf: shelf::Shelf::new(),
             devices: Default::default(),
-            preferences: false,
+            request_settings: false,
+            centimeter: 96. / 2.54,
             clips: vec![],
             paused: false,
             brightness: None,
@@ -259,15 +289,14 @@ impl App {
             .unwrap_or_default()
     }
     fn set_open(&mut self, ctx: &Context, on: bool) {
+        self.notifications.dismiss(ctx);
         self.open = on;
-        self.preferences = false;
         self.devices.close();
         ctx.memory_mut(|m| m.data.insert_temp(popup_id().with("select"), Id::NULL));
         self.picker = false;
-        self.ordering = false;
         self.confirm_clear = false;
         self.focused = false;
-        self.forced = on;
+        self.last_hover = Instant::now();
         if on {
             self.go(ctx, HOME, 1.);
             ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -282,9 +311,8 @@ impl App {
             .filter_map(|p| p.as_u64().map(|n| n as usize))
             .filter(|&n| {
                 n < NAMES.len()
-                    && (n == HOME
-                        || n == 10
-                        || !self.state["hidden"].as_array().unwrap().contains(&json!(n)))
+                    && n != 10
+                    && (n == HOME || !self.state["hidden"].as_array().unwrap().contains(&json!(n)))
             })
             .collect()
     }
@@ -299,11 +327,9 @@ impl App {
             self.web.reset(0);
         }
         self.page = n;
-        self.preferences = false;
         self.devices.close();
         ctx.memory_mut(|m| m.data.insert_temp(popup_id().with("select"), Id::NULL));
         self.picker = false;
-        self.ordering = false;
         self.confirm_clear = false;
         self.dir = d;
         set_popup_open(ctx, false);
@@ -311,8 +337,11 @@ impl App {
         ctx.request_repaint();
     }
     fn step(&mut self, ctx: &Context, d: i32) {
-        let pages = self.pages();
-        let i = pages.iter().position(|n| *n == self.page).unwrap_or(0);
+        let pages = self.groups();
+        let i = pages
+            .iter()
+            .position(|n| strip::group(*n) == strip::group(self.page))
+            .unwrap_or(0);
         if !pages.is_empty() {
             self.go(
                 ctx,
@@ -328,8 +357,7 @@ impl App {
                 Event::Open => self.set_open(ctx, true),
                 Event::Dismiss => self.set_open(ctx, false),
                 Event::Settings => {
-                    self.set_open(ctx, true);
-                    self.go(ctx, 10, 1.);
+                    self.open_settings(ctx);
                 }
                 Event::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
                 Event::Displays => {
@@ -386,7 +414,7 @@ impl App {
             8 => self.weather(ui),
             9 => self.stats(ui),
             HOME => self.home(ui),
-            _ => self.settings(ui),
+            _ => unreachable!(),
         }
     }
     fn body(&mut self, ui: &mut Ui) {
@@ -408,19 +436,21 @@ impl App {
             self.picker_ui(ui);
             return;
         }
-        let slide = ctx.animate_value_with_time("slide".into(), 1., seconds(&ctx, 0.22));
+        self.group_navigation(ui);
+        let slide =
+            spring::ease(ctx.animate_value_with_time("slide".into(), 1., seconds(&ctx, 0.25)));
         let clip = ui.available_rect_before_wrap();
-        let rect = clip.translate(vec2(self.dir * 8. * (1. - slide).powi(3), 0.));
+        let rect = clip.translate(vec2(self.dir * 8. * (1. - slide), 0.));
         let mut child = ui.new_child(UiBuilder::new().id_salt(self.page).max_rect(rect));
         child.set_clip_rect(clip);
-        child.multiply_opacity(0.2 + 0.8 * slide);
         let content = ScrollArea::vertical()
+            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
             .id_salt(("page-scroll", self.page))
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 self.page_ui(ui);
             });
-        let needed = (content.content_size.y + clip.top() + 15.)
+        let needed = (content.content_size.y + clip.top() + self.bottom_padding())
             .ceil()
             .clamp(138., PANEL_HEIGHT - 4.);
         if (self.heights[self.page] - needed).abs() > 1. {
@@ -430,6 +460,14 @@ impl App {
     }
 }
 impl App {
+    fn bottom_padding(&self) -> f32 {
+        if self.floating {
+            ISLAND_PADDING
+        } else {
+            15.
+        }
+    }
+
     fn update(&mut self, ctx: &Context) {
         self.events(ctx);
         let motion = self.motion_enabled();
@@ -438,36 +476,54 @@ impl App {
             ctx.style_mut(|s| s.animation_time = if motion { 0.2 } else { 0. });
         }
         let d = self.display();
-        let r = d.rect;
+        let mut r = d.rect;
         let scale = ctx.pixels_per_point();
-        if !self
-            .work_area
-            .reserve(&d, (COMPACT_HEIGHT * scale).round() as i32 + 2)
-        {
+        let floating = self.state["floating"] == true;
+        let gap = if floating {
+            (8. * scale).round() as i32
+        } else {
+            0
+        };
+        if floating != self.floating {
+            self.floating = floating;
+            self.layout = (0, 0, 0);
+        }
+        r.top += gap;
+        if !self.work_area.reserve(
+            &d,
+            gap + (COMPACT_HEIGHT * scale).round() as i32 + (gap - 4).max(2),
+        ) {
             self.notice = "Windows could not reserve the top edge. Restart Ravenotch.".into();
         }
         let w = ((PANEL_WIDTH * scale) as i32).min(r.right - r.left);
         let h = ((PANEL_HEIGHT * scale) as i32).min(r.bottom - r.top);
         if self.layout != (d.id, w, h) {
+            self.fullscreen = native::fullscreen(self.h, d.rect);
+            self.last_hover = Instant::now();
             native::place(self.h, r, w, h);
             self.layout = (d.id, w, h);
             self.frame_time = native::frame_time(&d.name);
+            self.centimeter = native::centimeter(d.id);
         }
+        self.dragging_files =
+            ctx.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty());
         if self.open {
             if ctx.input(|i| i.focused) {
                 self.focused = true
             } else if self.focused && self.state["collapseOutside"] != false {
-                self.set_open(ctx, false);
+                if self.dragging_files
+                    || (self.page == 5 && (self.shelf.busy() || native::selecting_files()))
+                {
+                    ctx.request_repaint_after(Duration::from_millis(180));
+                } else {
+                    self.set_open(ctx, false);
+                }
             }
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 if popup_open(ctx) {
                     // The open dropdown consumes this key press.
                 } else if self.picker {
                     self.picker = false;
-                } else if self.ordering {
-                    self.ordering = false;
-                } else if self.preferences {
-                    self.preferences = false;
                 } else if self.devices.active.is_some() {
                     self.devices.close();
                 } else if self.page == 8 && self.web.cancel_city_search() {
@@ -485,15 +541,36 @@ impl App {
                 }
             }
         }
-        self.hidden = self.should_hide();
-        self.tick(ctx);
+        let fullscreen = self.fullscreen && self.state["autoHide"] != false;
+        if fullscreen && self.open {
+            self.set_open(ctx, false);
+        }
+        self.notifications.configure(&self.state);
+        self.notifications.update(
+            ctx,
+            self.state["notifications"] == true,
+            self.open || (self.notifications.height().is_none() && self.opacity > 0.1),
+            fullscreen || (self.fullscreen && self.state["muteFullscreen"] != false),
+        );
+        let mut dropped = false;
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = f.path {
                 self.shelf.enqueue(path, &self.tx, ctx);
-                self.set_open(ctx, true);
-                self.go(ctx, 5, 1.);
+                dropped = true;
             }
         }
+        if dropped && !fullscreen {
+            if !self.open {
+                self.set_open(ctx, true);
+            }
+            if self.page != 5 || self.picker {
+                self.go(ctx, 5, 1.);
+            }
+            self.focused = false;
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        self.hidden = self.should_hide(scale);
+        self.tick(ctx);
         if self.page != 9 || !self.open || self.picker {
             self.monitor = None
         }
@@ -503,17 +580,12 @@ impl App {
         if self.page != 7 || !self.open || self.picker {
             self.web.pending = None;
         }
-        if self.hidden {
-            self.shape = Vec2::ZERO;
-            self.persist();
-            return;
-        }
         let size = vec2(w as f32, h as f32) / scale;
         let music = self.compact_music();
         let timer = self.compact_timer();
         let target = if self.open {
             if self.picker {
-                334.
+                88. + 40. * self.groups().len().div_ceil(2) as f32
             } else {
                 self.heights[self.page]
             }
@@ -523,31 +595,72 @@ impl App {
         let lyric = self
             .current_line()
             .filter(|_| music && self.state["idleLyrics"] != false);
-        let compact = if lyric.is_some() {
-            454_f32.min(size.x)
-        } else if music && timer {
-            302.
-        } else if music || timer {
-            246.
-        } else {
-            match (
-                self.state["idleClock"] != false,
-                self.state["idleDate"] != false,
-            ) {
-                (true, true) => 212.,
-                (false, true) => 148.,
-                (true, false) => 118.,
-                _ => 96.,
+        let idle = self.idle_width(scale);
+        let compact = if music {
+            let minimum = if lyric.is_some() {
+                if timer {
+                    225.
+                } else {
+                    185.
+                }
+            } else if timer {
+                184.
+            } else {
+                128.
+            };
+            (idle + self.centimeter / scale).max(minimum)
+        } else if timer {
+            246. + if self.state["idleDate"] == false {
+                self.centimeter / scale
+            } else {
+                0.
             }
+        } else {
+            idle
         };
-        let targets = if self.open {
-            [size.x, target.min(size.y), 32., 1.]
+        let banner = self.notifications.height();
+        self.compact_width = (compact.min(size.x) * scale).round() as i32;
+        let (reveal, transitioning) =
+            self.visibility
+                .sample(Instant::now(), self.hidden, self.motion);
+        self.reveal = reveal;
+        if transitioning {
+            ctx.request_repaint();
+        }
+        if reveal == 0. && self.hidden && !transitioning {
+            self.shape = Vec2::ZERO;
+            self.opacity = 0.;
+            self.panel.sample(
+                Instant::now(),
+                [compact, COMPACT_HEIGHT, 20., 0.],
+                false,
+                false,
+            );
+            self.persist();
+            return;
+        }
+        let targets = if let Some(height) = banner {
+            [440_f32.min(size.x), height.min(size.y), 26., 1.]
+        } else if self.open {
+            [
+                size.x,
+                target.min(size.y),
+                if self.floating {
+                    ISLAND_PADDING + RADIUS_CARD as f32
+                } else {
+                    32.
+                },
+                1.,
+            ]
         } else {
             [compact.min(size.x), COMPACT_HEIGHT, 20., 0.]
         };
-        let ([width, height, radius, opacity], moving) =
-            self.panel
-                .sample(Instant::now(), targets, self.open, self.motion);
+        let ([width, height, radius, opacity], moving) = self.panel.sample(
+            Instant::now(),
+            targets,
+            self.open || banner.is_some(),
+            self.motion,
+        );
         if moving {
             ctx.request_repaint();
         }
@@ -568,16 +681,27 @@ impl App {
         CentralPanel::default()
             .frame(Frame::NONE.fill(theme::BG))
             .show(ctx, |ui| {
-                if self.open && t > 0.38 {
+                if banner.is_some() && t > 0.28 {
+                    self.notifications.show(ui, size.x, height, t);
+                } else if self.open && t > 0.28 {
                     let inner = Rect::from_min_max(
-                        pos2(25., 7. - (1. - t) * 12.),
-                        pos2(size.x - 25., (height - 15.).max(70.)),
+                        pos2(
+                            25.,
+                            if self.floating { ISLAND_PADDING } else { 7. } - (1. - t) * 12.,
+                        ),
+                        pos2(size.x - 25., (height - self.bottom_padding()).max(70.)),
                     );
                     let mut content = ui.new_child(UiBuilder::new().max_rect(inner));
                     content.set_clip_rect(inner);
-                    content.set_opacity(((t - 0.38) / 0.62).clamp(0., 1.));
+                    content.set_opacity(((t - 0.28) / 0.72).clamp(0., 1.));
                     self.body(&mut content);
-                } else if !self.open {
+                } else if self.open || banner.is_some() {
+                    ui.multiply_opacity((1. - t / 0.28).max(0.));
+                    self.compact_ui(ui, rect, lyric);
+                } else if self.hidden {
+                    ui.multiply_opacity((1. - t / 0.45).max(0.));
+                    self.compact_ui(ui, rect, lyric);
+                } else {
                     let resp = ui
                         .interact(rect, "compact-open".into(), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);

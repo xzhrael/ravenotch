@@ -14,6 +14,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
 DisableProgramGroupPage=yes
 WizardStyle=modern
+SetupIconFile=..\assets\ravenotch.ico
 UninstallDisplayIcon={app}\Ravenotch.exe
 OutputDir=..\dist
 OutputBaseFilename=Ravenotch-{#AppVersion}-Setup-x64

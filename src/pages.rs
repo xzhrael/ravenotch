@@ -517,7 +517,12 @@ impl App {
     }
     pub fn shelf(&mut self, ui: &mut Ui) {
         let mut add = false;
-        theme::title_row(ui, "File Shelf", |ui| {
+        let title = if self.dragging_files {
+            "Drop files to save copies"
+        } else {
+            "File Shelf"
+        };
+        theme::title_row(ui, title, |ui| {
             if widgets::fired(&widgets::button(ui, "Add Files", Kind::Tinted)) {
                 add = true;
             }
@@ -889,7 +894,7 @@ impl App {
             self.clips.remove(i);
         }
     }
-    fn page_order(&mut self, ui: &mut Ui) {
+    pub fn page_order(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let mut open = self.ordering;
         Frame::new()
@@ -986,7 +991,8 @@ impl App {
                 });
                 if self.ordering {
                     widgets::separator(ui, 0.);
-                    let order = self.state["pages"].as_array().unwrap().clone();
+                    let mut order = self.state["pages"].as_array().unwrap().clone();
+                    order.retain(|p| *p != 10);
                     let top = ui.cursor().top();
                     let mut preview = None;
                     for (i, val) in order.iter().enumerate() {
@@ -1008,9 +1014,14 @@ impl App {
                                 page_icon(n),
                                 page_color(n),
                             );
+                            let name = if strip::group(n) == NAMES[n] {
+                                NAMES[n].to_owned()
+                            } else {
+                                format!("{}   /   {}", strip::group(n), NAMES[n])
+                            };
                             let galley = widgets::fitted(
                                 &p,
-                                NAMES[n],
+                                &name,
                                 regular(14.),
                                 TEXT,
                                 (width - 32. - 132.).max(80.),
@@ -1073,8 +1084,10 @@ impl App {
                                     if drag.drag_stopped() {
                                         if to != i && ui.clip_rect().contains(pos) {
                                             let pages = self.state["pages"].as_array_mut().unwrap();
+                                            pages.retain(|p| *p != 10);
                                             let moved = pages.remove(i);
                                             pages.insert(to, moved);
+                                            pages.push(json!(10));
                                             ctx.request_repaint();
                                         }
                                     } else {
@@ -1114,29 +1127,39 @@ impl App {
             ui.ctx().request_repaint();
         }
     }
-    pub fn settings(&mut self, ui: &mut Ui) {
-        if self.preferences {
-            self.appearance(ui);
-            return;
-        }
-        if self.ordering {
-            self.page_order(ui);
-            return;
-        }
-        let d = self.display();
-        theme::title_row(ui, "Settings", |ui| {
-            if widgets::fired(&widgets::button(
-                ui,
-                "Quit Ravenotch",
-                Kind::DestructivePlain,
-            )) {
-                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-            }
-            if widgets::fired(&widgets::button(ui, "Appearance & Behavior", Kind::Tinted)) {
-                self.preferences = true;
+    pub fn notification_settings(&mut self, ui: &mut Ui, panel: &Context) {
+        widgets::grouped(ui, |ui| {
+            widgets::row(ui, 48., |ui| {
+                ui.add_space(12.);
+                theme::tile(ui, Icon::Info, ACCENT, 26.);
+                ui.allocate_ui_with_layout(vec2(300., 36.), Layout::top_down(Align::Min), |ui| {
+                    ui.label(strong("Notifications", 14., TEXT));
+                    ui.label(plain(
+                        "Show Windows previews and supported replies.",
+                        12.,
+                        TEXT_2,
+                    ));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(12.);
+                    let mut on = self.state["notifications"] == true;
+                    if widgets::toggle(ui, &mut on, "Show Windows notifications").changed() {
+                        self.state["notifications"] = json!(on);
+                    }
+                    if widgets::fired(&widgets::button(ui, "Preview", Kind::Plain)) {
+                        self.set_open(panel, false);
+                        self.notifications.preview();
+                        panel.request_repaint();
+                    }
+                });
+            });
+            if let Some(error) = self.notifications.error {
+                theme::notice_plain(ui, error);
             }
         });
-        ui.add_space(4.);
+    }
+    pub fn general_settings(&mut self, ui: &mut Ui) {
+        let d = self.display();
         let mut chosen_monitor: Option<String> = None;
         widgets::grouped(ui, |ui| {
             widgets::row(ui, 44., |ui| {
@@ -1230,11 +1253,8 @@ impl App {
             self.state["monitor"] = json!(name);
             self.layout = (0, 0, 0);
         }
-        ui.add_space(6.);
-        self.page_order(ui);
-        ui.add_space(4.);
-        theme::section_label(ui, "Online Permissions");
-        ui.add_space(2.);
+    }
+    pub fn online_settings(&mut self, ui: &mut Ui) {
         let mut revoke: Option<usize> = None;
         widgets::grouped(ui, |ui| {
             let entries = [

@@ -809,7 +809,7 @@ impl App {
         self.session_lengths(ui, active, phase);
     }
 
-    fn session_lengths(&mut self, ui: &mut Ui, active: bool, phase: usize) {
+    pub fn session_lengths(&mut self, ui: &mut Ui, active: bool, phase: usize) {
         let ctx = ui.ctx().clone();
         let id = ui.make_persistent_id("session-lengths");
         let mut open = ui.memory(|m| m.data.get_temp::<bool>(id.with("open")).unwrap_or(false));

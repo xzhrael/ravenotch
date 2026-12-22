@@ -9,12 +9,16 @@ struct Spring {
 
 impl Spring {
     fn advance(&mut self, dt: f64, opening: bool) {
+        let (response, damping) = if opening { (0.37, 0.84) } else { (0.30, 1.) };
+        self.step(dt, response, damping);
+    }
+
+    fn step(&mut self, dt: f64, response: f64, damping: f64) {
         let x = self.position - self.target;
         let v = self.velocity;
         if x == 0. && v == 0. {
             return;
         }
-        let (response, damping) = if opening { (0.40, 0.80) } else { (0.35, 1.0) };
         let omega = TAU / response;
         let decay = omega * damping;
         let envelope = (-decay * dt).exp();
@@ -28,6 +32,60 @@ impl Spring {
         self.position = self.target + envelope * (x * cos + (v + decay * x) * sin_over_freq);
         self.velocity = envelope * (v * cos - (decay * v + omega * omega * x) * sin_over_freq);
     }
+}
+
+#[derive(Default)]
+pub struct Visibility {
+    axis: Spring,
+    last: Option<Instant>,
+}
+
+impl Visibility {
+    pub fn sample(&mut self, now: Instant, hidden: bool, motion: bool) -> (f32, bool) {
+        let axis = &mut self.axis;
+        let last = self.last.replace(now);
+        if let Some(last) = last {
+            let response = if axis.target == 0. { 0.19 } else { 0.29 };
+            axis.step(now.duration_since(last).as_secs_f64(), response, 1.);
+        }
+        axis.target = if hidden { 0. } else { 1. };
+        let moving = motion
+            && last.is_some()
+            && ((axis.position - axis.target).abs() > 0.002 || axis.velocity.abs() > 0.07);
+        if !moving {
+            axis.position = axis.target;
+            axis.velocity = 0.;
+        }
+        (axis.position as f32, moving)
+    }
+}
+
+pub fn ease(t: f32) -> f32 {
+    1. - (1. - t.clamp(0., 1.)).powi(3)
+}
+
+pub fn track(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
+    let now = Instant::now();
+    let motion = ctx.style().animation_time > 0.;
+    let mut axis = ctx
+        .memory(|m| m.data.get_temp::<(Spring, Instant)>(id))
+        .map(|(mut axis, last)| {
+            axis.step(now.duration_since(last).as_secs_f64(), 0.245, 0.87);
+            axis
+        })
+        .unwrap_or(Spring {
+            position: target.into(),
+            ..Default::default()
+        });
+    axis.target = target.into();
+    if !motion || ((axis.target - axis.position).abs() < 0.002 && axis.velocity.abs() < 0.05) {
+        axis.position = axis.target;
+        axis.velocity = 0.;
+    } else {
+        ctx.request_repaint();
+    }
+    ctx.memory_mut(|m| m.data.insert_temp(id, (axis, now)));
+    axis.position as f32
 }
 
 #[derive(Default)]
@@ -80,6 +138,26 @@ mod tests {
     use std::time::Duration;
     const MINI: [f32; 4] = [166., 34., 20., 0.];
     const FULL: [f32; 4] = [558., 450., 32., 1.];
+
+    #[test]
+    fn visibility_reverses_without_jumping() {
+        let mut v = Visibility::default();
+        let now = Instant::now();
+        assert_eq!(v.sample(now, false, true), (1., false));
+        assert_eq!(v.sample(now, true, true), (1., true));
+        let mid = now + Duration::from_millis(70);
+        let (x, _) = v.sample(mid, true, true);
+        assert!(x > 0. && x < 1.);
+        assert_eq!(v.sample(mid, false, true), (x, true));
+        assert_eq!(
+            v.sample(mid + Duration::from_secs(1), false, true),
+            (1., false)
+        );
+        assert_eq!(
+            v.sample(mid + Duration::from_secs(1), true, false),
+            (0., false)
+        );
+    }
 
     #[test]
     fn same_trajectory_at_different_frame_rates() {

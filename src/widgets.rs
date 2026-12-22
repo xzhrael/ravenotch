@@ -365,19 +365,19 @@ pub fn chip(ui: &mut Ui, text: &str, active: bool) -> Response {
     resp
 }
 
-fn segment_widths(ctx: &Context, labels: &[&str]) -> Vec<f32> {
+fn segment_widths(ctx: &Context, labels: &[&str], padding: f32) -> Vec<f32> {
     let font = semi(12.5);
     labels
         .iter()
         .map(|l| {
             let g = ctx.fonts_mut(|f| f.layout_no_wrap((*l).to_owned(), font.clone(), TEXT));
-            (g.size().x + 22.).max(38.).round()
+            (g.size().x + padding).max(38.).round()
         })
         .collect()
 }
 
-pub fn segmented_width(ctx: &Context, labels: &[&str]) -> f32 {
-    segment_widths(ctx, labels).iter().sum::<f32>() + 4.
+pub fn tab_width(ctx: &Context, labels: &[&str]) -> f32 {
+    segment_widths(ctx, labels, 13.).iter().sum::<f32>() + 4.
 }
 
 /// Segmented control with a sliding selected pill. Returns the newly selected index.
@@ -387,14 +387,25 @@ pub fn segmented(
     labels: &[&str],
     selected: &mut usize,
 ) -> Option<usize> {
+    segments(ui, id, labels, selected, 22., 9)
+}
+
+pub fn segments(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    labels: &[&str],
+    selected: &mut usize,
+    padding: f32,
+    radius: u8,
+) -> Option<usize> {
     let ctx = ui.ctx().clone();
     let font = semi(12.5);
     let height = 32.;
-    let widths = segment_widths(&ctx, labels);
+    let widths = segment_widths(&ctx, labels, padding);
     let total: f32 = widths.iter().sum::<f32>() + 4.;
     let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rect, CornerRadius::same(9), CARD);
+    p.rect_filled(rect, CornerRadius::same(radius), CARD);
     let mut rects = Vec::with_capacity(labels.len());
     let mut x = rect.left() + 2.;
     for w in &widths {
@@ -410,11 +421,12 @@ pub fn segmented(
     let id = Id::new(id).with(ui.id());
     let sel = (*selected).min(labels.len() - 1);
     let target = rects[sel];
-    let px = ctx.animate_value_with_time(id.with("pill-x"), target.left(), seconds(&ctx, 0.2));
-    let pw = ctx.animate_value_with_time(id.with("pill-w"), target.width(), seconds(&ctx, 0.2));
+    let px =
+        rect.left() + crate::spring::track(&ctx, id.with("pill-x"), target.left() - rect.left());
+    let pw = crate::spring::track(&ctx, id.with("pill-w"), target.width());
     let pill = Rect::from_min_size(pos2(px, target.top()), vec2(pw, target.height()));
     let pill = pill.intersect(rect.shrink(2.));
-    p.rect_filled(pill, CornerRadius::same(7), TRACK);
+    p.rect_filled(pill, CornerRadius::same(radius - 2), TRACK);
     let mut changed = None;
     for (i, label) in labels.iter().enumerate() {
         let r = ui.interact(rects[i], id.with(("segment", i)), Sense::click());
@@ -434,7 +446,7 @@ pub fn segmented(
         if r.has_focus() {
             p.rect_stroke(
                 rects[i],
-                CornerRadius::same(7),
+                CornerRadius::same(radius - 2),
                 Stroke::new(2_f32, ACCENT),
                 StrokeKind::Inside,
             );
@@ -594,6 +606,7 @@ pub fn select(
                         ui.set_width((width - 8.).max(80.));
                         ui.spacing_mut().item_spacing.y = 0.;
                         ScrollArea::vertical()
+                            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                             .max_height(list_height)
                             .auto_shrink([false, true])
                             .show(ui, options)
@@ -715,13 +728,17 @@ pub fn text_area(
         .char_limit(limit)
         .desired_width(inner.width())
         .desired_rows(rows);
-    ui.scope_builder(
+    let mut area = ui.new_child(
         UiBuilder::new()
             .max_rect(inner)
             .layout(Layout::top_down(Align::Min)),
-        |ui| ui.add(edit),
-    )
-    .inner
+    );
+    area.set_clip_rect(inner.intersect(ui.clip_rect()));
+    ScrollArea::vertical()
+        .id_salt(id.with("input-scroll"))
+        .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut area, |ui| ui.add(edit))
+        .inner
 }
 
 pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
@@ -746,7 +763,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     } else {
         CursorIcon::Default
     });
-    let t = tween(&ctx, resp.id.with("t"), *on, 0.22);
+    let t = crate::spring::track(&ctx, resp.id.with("t"), if *on { 1. } else { 0. }).clamp(0., 1.);
     let p = ui.painter().clone();
     let track = rect.shrink2(vec2(1., 2.));
     let fill = if !enabled {

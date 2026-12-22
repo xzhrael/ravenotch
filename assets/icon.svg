@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <title>Ravenotch</title>
+  <defs>
+    <linearGradient id="night" x2=".28" y2="1">
+      <stop stop-color="#303e57"/><stop offset=".52" stop-color="#141e33"/><stop offset="1" stop-color="#080e1c"/>
+    </linearGradient>
+    <linearGradient id="plume" x1=".2" y1="0" x2=".7" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".58" stop-color="#f0f6ff"/><stop offset="1" stop-color="#acccf0"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1=".9" x2="1" y2=".1">
+      <stop stop-color="#3477e6"/><stop offset="1" stop-color="#83daff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#night)" stroke="#42516a" stroke-width="2" d="M256 25C362 25 412 25 450 63S487 150 487 256 488 411 450 449 362 487 256 487 100 487 62 449 25 362 25 256 24 101 62 63 150 25 256 25Z"/>
+  <path fill="url(#fold)" d="M106 391C156 360 203 304 238 226 275 142 309 113 372 91 326 146 325 220 291 278 254 341 198 377 106 391Z"/>
+  <path fill="url(#plume)" d="M80 107C165 121 235 173 268 244 301 198 322 178 355 178 375 178 388 185 399 197 418 199 433 208 443 222 405 216 381 228 359 255 317 307 274 367 137 416 195 368 238 319 259 275 182 244 124 188 80 107Z"/>
+  <path fill="url(#fold)" d="M88 214C129 244 176 269 232 282 203 307 133 291 88 214Z"/>
+</svg>

@@ -12,9 +12,11 @@ Click the notch or press Ctrl+Alt+Space to open Home. Calendar and Focus use two
 
 Use [Meet Notch](https://www.youtube.com/watch?v=evf-Ct_pw5A) as a reference for compact playback and focus. At rest the notch shows the local 24-hour clock and date, refreshed at minute boundaries. Blue bars indicate playback. An active lyric occupies the center. The blue countdown arc shows the remaining fraction of the focus period. On expansion the surface grows from the top and reveals content. On collapse the outgoing content fades upward before the compact view returns.
 
-The opening spring uses a 0.40 s response and 0.80 damping ratio; closing uses 0.35 s and 1.0. Width, height, corner radius and content opacity share the spring state. Intermediate samples advance from real elapsed time, so motion does not depend on frame rate. Reversing mid-flight keeps the current position and velocity. With Windows animation effects off, values jump straight to their targets.
+The opening spring uses a 0.37 s response and 0.84 damping ratio; closing uses 0.30 s and 1.0. Width, height, corner radius and content opacity share the spring state. A separate critically damped spring moves the panel toward the screen edge and fades it during idle and fullscreen changes. Tabs and switches use a shorter response to track quick input. Reversing mid-flight keeps the current position and velocity. With Windows animation effects off, values jump straight to their targets.
 
-The resting height stays at 34 logical pixels across all activities. Reserve that height plus two physical pixels on the selected display. The expanded panel overlays the desktop without resizing other windows.
+The resting height stays at 34 logical pixels across all activities. Attached mode reserves two additional physical pixels. Floating mode leaves eight points above the compact panel and four physical pixels less below it to bring maximized windows closer. Its 27-point outer radius follows the 16-point inner cards with an 11-point inset. The expanded panel overlays the desktop without resizing other windows.
+
+The navigation row keeps seven destinations visible. Planner, System and Library use an underlined second row to switch between related features without leaving their group. The gear and tray open one independent Settings window. Its sidebar separates app-wide preferences from feature controls and data permissions. Appearance and Compact view show the idle panel so users can check their changes during playback.
 
 ## Acceptance criteria
 

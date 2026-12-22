@@ -12,6 +12,7 @@ use egui_winit::{
 };
 enum Wake {
     Frame(Instant),
+    SettingsFrame(WindowId, Instant),
     Access(access::Event),
 }
 impl From<access::Event> for Wake {
@@ -20,11 +21,111 @@ impl From<access::Event> for Wake {
     }
 }
 struct Desktop {
+    settings: Option<SettingsWindow>,
     proxy: EventLoopProxy<Wake>,
     view: Option<View>,
     deadline: Option<Instant>,
     check_at: Instant,
+    visibility_at: Instant,
+    fullscreen_at: Instant,
     date: NaiveDate,
+}
+struct SettingsWindow {
+    window: Window,
+    ctx: Context,
+    state: egui_winit::State,
+    renderer: EguiSoftwareRender,
+    pixels: Vec<[u8; 4]>,
+    section: usize,
+    deadline: Option<Instant>,
+    last: Instant,
+}
+
+impl SettingsWindow {
+    fn new(el: &ActiveEventLoop, proxy: EventLoopProxy<Wake>, motion: bool) -> Option<Self> {
+        use egui_winit::winit::{dpi::LogicalSize, window::Theme};
+        let window = el
+            .create_window(
+                Window::default_attributes()
+                    .with_title("Ravenotch Settings")
+                    .with_theme(Some(Theme::Dark))
+                    .with_inner_size(LogicalSize::new(888., 600.))
+                    .with_min_inner_size(LogicalSize::new(808., 440.))
+                    .with_visible(false),
+            )
+            .ok()?;
+        let ctx = Context::default();
+        if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
+            native::set_icon(handle.hwnd.get() as native::Handle);
+        }
+        theme::install(&ctx, motion);
+        let mut state = egui_winit::State::new(
+            ctx.clone(),
+            ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            None,
+        );
+        state.init_accesskit(el, &window, proxy.clone());
+        let id = window.id();
+        ctx.set_request_repaint_callback(move |req| {
+            if let Some(at) = Instant::now().checked_add(req.delay) {
+                let _ = proxy.send_event(Wake::SettingsFrame(id, at));
+            }
+        });
+        Some(Self {
+            window,
+            ctx,
+            state,
+            renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra),
+            pixels: Vec::new(),
+            section: 0,
+            deadline: None,
+            last: Instant::now(),
+        })
+    }
+
+    fn draw(&mut self, v: &mut View) -> bool {
+        self.deadline = None;
+        let size = self.window.inner_size();
+        let (w, h) = (size.width as usize, size.height as usize);
+        if w == 0 || h == 0 {
+            return true;
+        }
+        self.last = Instant::now();
+        let raw = self.state.take_egui_input(&self.window);
+        let mut close = false;
+        let output = self.ctx.run(raw, |ctx| {
+            close = ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open(ctx);
+            v.app.settings_window(ctx, &v.ctx, &mut self.section);
+        });
+        self.state
+            .handle_platform_output(&self.window, output.platform_output);
+        let prim = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.pixels.resize(w * h, [0; 4]);
+        let mut buf = BufferMutRef::new(&mut self.pixels, w, h);
+        self.renderer.render(
+            &mut buf,
+            &prim,
+            &output.textures_delta,
+            output.pixels_per_point,
+        );
+        if let Ok(RawWindowHandle::Win32(handle)) = self.window.window_handle().map(|h| h.as_raw())
+        {
+            surface::present_settings(handle.hwnd.get() as native::Handle, &self.pixels, w, h);
+        }
+        if v.app.state != v.app.last {
+            if v.app.open && !v.app.pages().contains(&v.app.page) {
+                v.app.go(&v.ctx, HOME, 1.);
+            }
+            v.app.persist();
+            self.ctx
+                .style_mut(|s| s.animation_time = if v.app.motion_enabled() { 0.2 } else { 0. });
+            v.window.request_redraw();
+        }
+        !close
+    }
 }
 struct View {
     ctx: Context,
@@ -46,7 +147,8 @@ impl View {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let old = (self.app.open, self.app.page, self.app.picker);
+        let expanded = |app: &App| app.open || app.notifications.height().is_some();
+        let old = (expanded(&self.app), self.app.page, self.app.picker);
         let old_opacity = self.app.opacity;
         let raw = self.state.take_egui_input(&self.window);
         let output = self.ctx.run(raw, |ctx| self.app.update(ctx));
@@ -67,17 +169,17 @@ impl View {
         }
         let prim = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let (w, h) = (size.width as usize, size.height as usize);
-        if self.app.hidden || (!old.0 && self.app.open) {
+        if self.app.reveal == 0. || (!old.0 && expanded(&self.app)) {
             self.outgoing = None;
         } else if self.app.motion
             && old.0
             && self.pixels.len() == w * h
-            && old != (self.app.open, self.app.page, self.app.picker)
+            && old != (expanded(&self.app), self.app.page, self.app.picker)
         {
             let direction = if self.app.open { self.app.dir } else { 0. };
             self.outgoing = Some((self.last, self.pixels.clone(), direction, old_opacity));
         }
-        let rows = if !self.app.open && self.outgoing.is_none() {
+        let rows = if !expanded(&self.app) && self.outgoing.is_none() {
             (self.app.shape.y.ceil() as usize).clamp(1, h)
         } else {
             h
@@ -95,12 +197,12 @@ impl View {
             let t = if *direction == 0. {
                 1. - (self.app.opacity / initial.max(0.001)).clamp(0., 1.)
             } else {
-                start.elapsed().as_secs_f32() / 0.135
+                spring::ease(start.elapsed().as_secs_f32() / 0.25)
             };
             if t >= 1. || previous.len() != w * h || !self.app.motion {
                 self.outgoing = None;
             } else {
-                let alpha = ((1. - t).powi(2) * 256.) as u32;
+                let alpha = ((1. - t) * 256.) as u32;
                 let dx = (t * 8. * direction * output.pixels_per_point) as i32;
                 let dy = if *direction == 0. {
                     (t * 8. * output.pixels_per_point) as usize
@@ -136,13 +238,7 @@ impl View {
             self.surface = surface::Surface::new(w, h);
         }
         if let Some(surface) = &mut self.surface {
-            if !surface.present(
-                self.app.h,
-                &self.pixels,
-                self.app.shape,
-                output.pixels_per_point,
-                self.app.radius,
-            ) {
+            if !surface.present(&self.app, &self.pixels, output.pixels_per_point) {
                 eprintln!("Layered window: {}", std::io::Error::last_os_error());
                 el.exit();
             }
@@ -210,14 +306,31 @@ impl ApplicationHandler<Wake> for Desktop {
     fn user_event(&mut self, _: &ActiveEventLoop, e: Wake) {
         let Some(v) = &mut self.view else { return };
         let deadline = match e {
+            Wake::SettingsFrame(id, at) => {
+                if let Some(s) = self.settings.as_mut().filter(|s| s.window.id() == id) {
+                    let at = at.max(s.last + v.app.frame_time);
+                    s.deadline = Some(s.deadline.map_or(at, |old| old.min(at)));
+                }
+                return;
+            }
             Wake::Frame(at) => at.max(v.last + v.app.frame_time),
             Wake::Access(e) => {
+                let (ctx, state) = if e.window_id == v.window.id() {
+                    (&v.ctx, &mut v.state)
+                } else if let Some(s) = self
+                    .settings
+                    .as_mut()
+                    .filter(|s| s.window.id() == e.window_id)
+                {
+                    s.window.request_redraw();
+                    (&s.ctx, &mut s.state)
+                } else {
+                    return;
+                };
                 match e.window_event {
-                    access::WindowEvent::InitialTreeRequested => v.ctx.enable_accesskit(),
-                    access::WindowEvent::ActionRequested(r) => {
-                        v.state.on_accesskit_action_request(r)
-                    }
-                    access::WindowEvent::AccessibilityDeactivated => v.ctx.disable_accesskit(),
+                    access::WindowEvent::InitialTreeRequested => ctx.enable_accesskit(),
+                    access::WindowEvent::ActionRequested(r) => state.on_accesskit_action_request(r),
+                    access::WindowEvent::AccessibilityDeactivated => ctx.disable_accesskit(),
                 }
                 Instant::now()
             }
@@ -226,15 +339,52 @@ impl ApplicationHandler<Wake> for Desktop {
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
         let Some(v) = &mut self.view else { return };
+        if let Some(s) = self.settings.as_mut().filter(|s| s.window.id() == id) {
+            let response = s.state.on_window_event(&s.window, &e);
+            match e {
+                WindowEvent::CloseRequested => self.settings = None,
+                WindowEvent::RedrawRequested => {
+                    if !s.draw(v) {
+                        self.settings = None;
+                    }
+                }
+                _ if response.repaint => s.window.request_redraw(),
+                _ => {}
+            }
+            return;
+        }
         if v.window.id() != id {
             return;
         }
         let response = v.state.on_window_event(&v.window, &e);
         match e {
+            WindowEvent::HoveredFile(_)
+            | WindowEvent::HoveredFileCancelled
+            | WindowEvent::DroppedFile(_) => v.window.request_redraw(),
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => {
                 self.deadline = None;
+                let error = v.app.notifications.error;
+                let layout = v.app.layout;
                 v.draw(el);
+                if error != v.app.notifications.error || layout != v.app.layout {
+                    if let Some(s) = &self.settings {
+                        s.window.request_redraw();
+                    }
+                }
+                if std::mem::take(&mut v.app.request_settings) {
+                    if self.settings.is_none() {
+                        self.settings = SettingsWindow::new(el, self.proxy.clone(), v.app.motion);
+                    }
+                    if let Some(s) = &self.settings {
+                        s.window.set_minimized(false);
+                        s.window.set_visible(true);
+                        s.window.focus_window();
+                        s.window.request_redraw();
+                    } else {
+                        v.app.notice = "Could not open Settings.".into();
+                    }
+                }
             }
             _ if response.repaint => v.window.request_redraw(),
             _ => {}
@@ -242,13 +392,31 @@ impl ApplicationHandler<Wake> for Desktop {
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
+        if now >= self.visibility_at {
+            self.visibility_at = now + Duration::from_millis(250);
+            if let Some(v) = &mut self.view {
+                let app = &mut v.app;
+                let old = app.fullscreen;
+                if now >= self.fullscreen_at {
+                    app.fullscreen = native::fullscreen(app.h, app.display().rect);
+                    self.fullscreen_at = now + Duration::from_millis(240);
+                }
+                if app.should_hide(v.ctx.pixels_per_point()) != app.hidden || old != app.fullscreen
+                {
+                    v.window.request_redraw();
+                }
+                if app.hidden && !app.fullscreen {
+                    self.visibility_at = now + Duration::from_millis(65);
+                }
+            }
+        }
         if now >= self.check_at {
             self.check_at = now + Duration::from_secs(2);
             let date = Local::now().date_naive();
             if let Some(v) = &mut self.view {
                 let app = &v.app;
-                let hidden = app.should_hide();
                 if app.state["memorySaver"] != false
+                    && self.settings.is_none()
                     && v.outgoing.is_none()
                     && v.idle_since
                         .is_some_and(|t| t.elapsed() >= Duration::from_secs(8))
@@ -264,14 +432,24 @@ impl ApplicationHandler<Wake> for Desktop {
                         native::release_idle_pages();
                     }
                 }
-                if hidden != app.hidden
-                    || app.motion != app.motion_enabled()
+                if app.motion != app.motion_enabled()
                     || (app.open && app.page == 0 && date != self.date)
                 {
                     v.window.request_redraw();
                 }
             }
             self.date = date;
+        }
+        let mut check_at = self.check_at.min(self.visibility_at);
+        if let Some(s) = &mut self.settings {
+            if let Some(at) = s.deadline {
+                if at <= Instant::now() {
+                    s.deadline = None;
+                    s.window.request_redraw();
+                } else {
+                    check_at = check_at.min(at);
+                }
+            }
         }
         if let Some(at) = self.deadline {
             if at <= Instant::now() {
@@ -281,19 +459,22 @@ impl ApplicationHandler<Wake> for Desktop {
                 }
                 el.set_control_flow(ControlFlow::Wait);
             } else {
-                el.set_control_flow(ControlFlow::WaitUntil(at.min(self.check_at)));
+                el.set_control_flow(ControlFlow::WaitUntil(at.min(check_at)));
             }
         } else {
-            el.set_control_flow(ControlFlow::WaitUntil(self.check_at));
+            el.set_control_flow(ControlFlow::WaitUntil(check_at));
         }
     }
 }
 pub fn run() {
     let el = EventLoop::<Wake>::with_user_event().build().unwrap();
     let mut desktop = Desktop {
+        settings: None,
         proxy: el.create_proxy(),
         deadline: None,
         check_at: Instant::now() + Duration::from_secs(2),
+        visibility_at: Instant::now(),
+        fullscreen_at: Instant::now(),
         date: Local::now().date_naive(),
         view: None,
     };

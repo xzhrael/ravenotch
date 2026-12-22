@@ -1,0 +1,292 @@
+use super::*;
+use icons::Icon;
+
+const SECTIONS: [(&str, Icon, Color32); 9] = [
+    ("General", Icon::Gear, GRAY),
+    ("Appearance", Icon::Monitor, INDIGO),
+    ("Pages", Icon::List, ACCENT),
+    ("Home", Icon::Home, ORANGE),
+    ("Compact view", Icon::Clock, INDIGO),
+    ("Notifications", Icon::Info, RED),
+    ("Focus", Icon::Timer, GREEN),
+    ("Clipboard", Icon::Copy, ACCENT),
+    ("Online services", Icon::Globe, SKY),
+];
+
+impl App {
+    pub fn settings_window(&mut self, ctx: &Context, panel: &Context, section: &mut usize) {
+        set_popup_open(ctx, false);
+        SidePanel::left("sections")
+            .exact_width(208.)
+            .resizable(false)
+            .frame(
+                Frame::NONE
+                    .fill(Color32::from_rgb(31, 31, 34))
+                    .inner_margin(12),
+            )
+            .show(ctx, |ui| {
+                ui.add_space(9.);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.);
+                    ui.label(strong("Ravenotch", 19., TEXT));
+                });
+                ui.add_space(18.);
+                ScrollArea::vertical().show(ui, |ui| {
+                    for (i, &(name, icon, color)) in SECTIONS.iter().enumerate() {
+                        if i == 3 || i == 7 {
+                            ui.add_space(8.);
+                            widgets::separator(ui, 8.);
+                            ui.add_space(8.);
+                        }
+                        let selected = *section == i;
+                        let (rect, r) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 37.), Sense::click());
+                        let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                        r.widget_info(|| {
+                            WidgetInfo::selected(WidgetType::Button, true, selected, name)
+                        });
+                        let p = ui.painter();
+                        if selected || r.hovered() {
+                            p.rect_filled(rect, 9, if selected { BLUE_FILL } else { TRACK });
+                        }
+                        if r.has_focus() {
+                            p.rect_stroke(
+                                rect,
+                                9,
+                                Stroke::new(1.5_f32, ACCENT_TEXT),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        let pos = rect.left_center();
+                        paint_tile(
+                            p,
+                            Rect::from_center_size(pos + vec2(20., 0.), Vec2::splat(23.)),
+                            icon,
+                            color,
+                        );
+                        p.text(
+                            pos + vec2(41., 0.),
+                            Align2::LEFT_CENTER,
+                            name,
+                            if selected { semi(14.) } else { regular(14.) },
+                            TEXT,
+                        );
+                        if widgets::fired(&r) {
+                            *section = i;
+                            self.ordering = i == 2;
+                            ctx.memory_mut(|m| {
+                                m.data.insert_temp(popup_id().with("select"), Id::NULL)
+                            });
+                            ctx.request_repaint();
+                        }
+                    }
+                });
+            });
+        CentralPanel::default().frame(Frame::NONE.fill(Color32::from_rgb(17,17,19)).inner_margin(28))
+            .show(ctx, |ui| {
+                ui.set_max_width(ui.available_width().min(740.));
+                theme::large_title(ui, SECTIONS[*section].0);
+                ui.add_space(14.);
+                ScrollArea::vertical().id_salt(("settings", *section)).auto_shrink([false,false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.;
+                    if !self.notice.is_empty() && theme::notice(ui, &self.notice) {
+                        self.notice.clear();
+                    }
+                    match *section {
+                        0 => {
+                            self.general_settings(ui);
+                            self.switches(ui,"Visibility",&[
+                                ("autoHide","Hide in fullscreen"),
+                                ("idleHide","Auto-hide when idle"),
+                            ]);
+                            if self.state["idleHide"]==true {
+                                self.choice(ui,"idleSeconds","Hide after",&["2 s","5 s","10 s","30 s","1 min"],&[2,5,10,30,60],5);
+                                self.switches(ui,"While idle",&[
+                                    ("edgeReveal","Reveal anywhere along the top edge"),
+                                    ("keepPlaying","Stay visible during playback or focus sessions"),
+                                ]);
+                                ui.label(plain("Hover over the compact panel’s usual position to reveal it. The panel stays visible while you use it. Fullscreen takes priority.",13.,TEXT_2));
+                            }
+                            self.switches(ui,"Panel and memory",&[
+                                ("collapseOutside","Collapse on focus loss"),
+                                ("memorySaver","Release idle memory"),
+                            ]);
+                            ui.add_space(12.);
+                            if widgets::fired(&widgets::button(ui, "Quit Ravenotch", Kind::DestructivePlain)) {
+                                let _ = self.tx.send(Event::Quit);
+                                panel.request_repaint();
+                            }
+                        }
+                        1 => {
+                            self.panel_preview(ui);
+                            self.appearance(ui);
+                        }
+                        2 => {
+                            ui.label(plain("Drag features to change their order. The first visible feature in each group determines its position in the notch.", 13., TEXT_2));
+                            self.page_order(ui);
+                        }
+                        3 => self.home_settings(ui),
+                        4 => {
+                            self.panel_preview(ui);
+                            self.compact_settings(ui);
+                        }
+                        5 => {
+                            self.notification_settings(ui, panel);
+                            self.switches(ui,"Delivery",&[
+                                ("showBanners","Show pop-up previews"),
+                                ("muteFullscreen","Silence previews in fullscreen"),
+                            ]);
+                            self.choice(ui,"bannerSeconds","Preview duration",&["3 s","5 s","10 s","15 s","30 s"],&[3,5,10,15,30],10);
+                            self.switches(ui,"Privacy",&[
+                                ("showDetails","Show titles and text in previews and history"),
+                                ("quickReplies","Allow replies to supported messages"),
+                            ]);
+                            ui.label(plain("Turn off titles and text to show only the app name and disable replies. Windows controls its own banners separately.",13.,TEXT_2));
+                            self.choice(ui,"historyLimit","History in memory",&["Off","5","10","20"],&[0,5,10,20],20);
+                            if widgets::fired(&widgets::button(ui,"Clear Ravenotch history",Kind::DestructivePlain)) {
+                                self.notifications.clear_history();
+                                panel.request_repaint();
+                            }
+                        }
+                        6 => {
+                            let id = ui.make_persistent_id("session-lengths").with("open");
+                            ui.memory_mut(|m| {
+                                if m.data.get_temp::<bool>(id).is_none() { m.data.insert_temp(id, true); }
+                            });
+                            self.session_lengths(ui, self.timer_active(), self.state["phase"].as_u64().unwrap_or(0) as usize);
+                        }
+                        7 => {
+                            let mut enabled = self.state["clipboard"] == true;
+                            widgets::grouped(ui, |ui| widgets::row(ui, 46., |ui| {
+                                ui.add_space(12.);
+                                ui.label(plain("Clipboard history", 14., TEXT));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(12.);
+                                    if widgets::toggle(ui, &mut enabled, "Clipboard history").changed() {
+                                        if !enabled && self.paused || native::listen(self.h, enabled) {
+                                            self.state["clipboard"] = json!(enabled);
+                                            self.paused = false;
+                                            if !enabled { self.clips.clear(); }
+                                        } else { self.notice = "Windows could not change clipboard access.".into(); }
+                                    }
+                                });
+                            }));
+                            ui.label(plain("Keep up to 20 text copies in memory. Copies can include passwords. Turning history off clears the list.", 13., TEXT_2));
+                        }
+                        _ => {
+                            self.online_settings(ui);
+                            ui.label(plain("Enable a service from its feature page. Revoke access here to stop future requests.", 13., TEXT_2));
+                        }
+                    }
+                });
+            });
+    }
+
+    fn choice(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        label: &str,
+        labels: &[&str],
+        values: &[u64],
+        default: u64,
+    ) {
+        widgets::grouped(ui, |ui| {
+            widgets::row(ui, 46., |ui| {
+                ui.add_space(10.);
+                ui.label(plain(label, 13., TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(9.);
+                    let value = self.state[key].as_u64().unwrap_or(default);
+                    let mut idx = values.iter().position(|&v| v == value).unwrap_or_default();
+                    if let Some(i) = widgets::segmented(ui, key, labels, &mut idx) {
+                        self.state[key] = json!(values[i]);
+                        if key == "idleSeconds" {
+                            self.last_hover = Instant::now();
+                        }
+                    }
+                });
+            })
+        });
+    }
+
+    fn panel_preview(&self, ui: &mut Ui) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 90.), Sense::hover());
+        let p = ui.painter();
+        let floating = self.state["floating"] == true;
+        let clock = self.state["idleClock"] != false;
+        let date = self.state["idleDate"] != false;
+        let w = self.idle_width(ui.ctx().pixels_per_point());
+        let top = rect.top() + if floating { 8. } else { 0. };
+        let panel = Rect::from_center_size(pos2(rect.center().x, top + 17.), vec2(w - 28., 34.));
+        p.rect_filled(rect, 14, Color32::from_rgb(48, 57, 73));
+        p.rect_filled(
+            panel,
+            CornerRadius {
+                nw: if floating { 17 } else { 0 },
+                ne: if floating { 17 } else { 0 },
+                sw: 17,
+                se: 17,
+            },
+            BG,
+        );
+        if !floating {
+            for (x, sign) in [(panel.left(), -1.), (panel.right(), 1.)] {
+                for i in 0..14 {
+                    let y = i as f32;
+                    let length = 14. - (y * (28. - y)).sqrt();
+                    p.rect_filled(
+                        Rect::from_two_pos(pos2(x, top + y), pos2(x + sign * length, top + y + 1.)),
+                        0,
+                        BG,
+                    );
+                }
+            }
+        }
+        let now = Local::now();
+        if clock {
+            p.text(
+                if date {
+                    panel.left_center() + vec2(16., 0.)
+                } else {
+                    panel.center()
+                },
+                if date {
+                    Align2::LEFT_CENTER
+                } else {
+                    Align2::CENTER_CENTER
+                },
+                now.format("%H:%M"),
+                semi(14.),
+                TEXT,
+            );
+        }
+        if date {
+            p.text(
+                if clock {
+                    panel.right_center() - vec2(16., 0.)
+                } else {
+                    panel.center()
+                },
+                if clock {
+                    Align2::RIGHT_CENTER
+                } else {
+                    Align2::CENTER_CENTER
+                },
+                now.format("%a, %d %b"),
+                regular(13.),
+                TEXT_2,
+            );
+        }
+        p.text(
+            rect.center_bottom() - vec2(0., 16.),
+            Align2::CENTER_CENTER,
+            "Idle preview",
+            regular(12.),
+            TEXT,
+        );
+        ui.ctx().request_repaint_after(Duration::from_millis(
+            60_000 - now.timestamp_millis().rem_euclid(60_000) as u64,
+        ));
+    }
+}

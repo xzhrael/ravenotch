@@ -10,6 +10,15 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 pub type Handle = HWND;
+pub fn centimeter(id: isize) -> f32 {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_RAW_DPI};
+    let (mut x, mut y) = (0, 0);
+    if unsafe { GetDpiForMonitor(id as HMONITOR, MDT_RAW_DPI, &mut x, &mut y) } == 0 && x > 0 {
+        x as f32 / 2.54
+    } else {
+        96. / 2.54
+    }
+}
 pub fn release_idle_pages() {
     use windows_sys::Win32::System::{
         ProcessStatus::K32EmptyWorkingSet, Threading::GetCurrentProcess,
@@ -233,6 +242,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize, _: usize, 
     }
     DefSubclassProc(h, msg, w, l)
 }
+unsafe fn icon(size: i32) -> HICON {
+    LoadImageW(
+        windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null()),
+        std::ptr::without_provenance(1),
+        IMAGE_ICON,
+        size,
+        size,
+        LR_SHARED,
+    )
+}
+pub fn set_icon(h: HWND) {
+    unsafe {
+        SendMessageW(h, WM_SETICON, ICON_SMALL as usize, icon(16) as isize);
+        SendMessageW(h, WM_SETICON, ICON_BIG as usize, icon(32) as isize);
+    }
+}
 unsafe fn tray(h: HWND, add: bool) {
     let mut n = NOTIFYICONDATAW::default();
     n.cbSize = std::mem::size_of_val(&n) as u32;
@@ -242,30 +267,14 @@ unsafe fn tray(h: HWND, add: bool) {
     n.uCallbackMessage = TRAY;
     n.szTip[..10].copy_from_slice(&wide("Ravenotch"));
     if add {
-        let mut bits = [0u32; 256];
-        for y in 2..13 {
-            for x in 0..16 {
-                if y == 2 || (2..14).contains(&x) && (y < 11 || (4..12).contains(&x)) {
-                    bits[y * 16 + x] = 0xffffffff;
-                }
-            }
-        }
-        n.hIcon = CreateIcon(
-            null_mut(),
-            16,
-            16,
-            1,
-            32,
-            [0u8; 32].as_ptr(),
-            bits.as_ptr().cast(),
-        );
+        n.hIcon = icon(16);
         Shell_NotifyIconW(NIM_ADD, &n);
-        DestroyIcon(n.hIcon);
     } else {
         Shell_NotifyIconW(NIM_DELETE, &n);
     }
 }
 pub fn init(h: HWND, s: Sender<Event>, ctx: Context) {
+    set_icon(h);
     *EVENTS.lock().unwrap() = Some((s, ctx));
     unsafe {
         let flags = GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -456,28 +465,125 @@ pub fn displays() -> Vec<Display> {
     list.sort_by_key(|d: &Display| !d.primary);
     list
 }
-pub fn fullscreen(h: HWND, r: RECT) -> bool {
+fn inside_hover(r: RECT, p: POINT, width: i32, bottom: i32, edge: i32) -> bool {
+    p.x >= r.left
+        && p.x < r.right
+        && p.y >= r.top
+        && (p.y < r.top + edge
+            || (p.y < r.top + bottom && (p.x - (r.left + r.right) / 2).abs() <= width / 2))
+}
+pub fn hovering(r: RECT, width: i32, bottom: i32, edge: i32) -> bool {
+    let mut p = POINT::default();
+    (unsafe { GetCursorPos(&mut p) != 0 }) && inside_hover(r, p, width, bottom, edge)
+}
+pub fn selecting_files() -> bool {
     unsafe {
-        let fg = GetForegroundWindow();
+        if GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0 {
+            return true;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(GetForegroundWindow(), class.as_mut_ptr(), 64);
+        matches!(
+            String::from_utf16_lossy(&class[..n as usize]).as_str(),
+            "CabinetWClass" | "ExploreWClass" | "Progman" | "WorkerW"
+        )
+    }
+}
+
+#[test]
+fn hover_zones_cover_panel_center_and_top_edge() {
+    let r = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    assert!(inside_hover(r, POINT { x: 960, y: 20 }, 212, 42, 4));
+    assert!(inside_hover(r, POINT { x: 100, y: 2 }, 212, 42, 4));
+    assert!(inside_hover(r, POINT { x: 855, y: 20 }, 212, 42, 0));
+    assert!(inside_hover(r, POINT { x: 1065, y: 20 }, 212, 42, 0));
+    assert!(!inside_hover(r, POINT { x: 853, y: 20 }, 212, 42, 0));
+    assert!(!inside_hover(r, POINT { x: 1068, y: 20 }, 212, 42, 0));
+    assert!(!inside_hover(r, POINT { x: 100, y: 20 }, 212, 42, 4));
+    assert!(!inside_hover(r, POINT { x: 960, y: 44 }, 212, 42, 4));
+    assert!(!inside_hover(r, POINT { x: 1920, y: 2 }, 212, 42, 4));
+}
+
+fn covers(b: RECT, r: RECT) -> bool {
+    b.left <= r.left + 2 && b.top <= r.top + 2 && b.right >= r.right - 2 && b.bottom >= r.bottom - 2
+}
+
+pub fn fullscreen(h: HWND, r: RECT) -> bool {
+    struct Scan {
+        panel: HWND,
+        monitor: RECT,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(fg: HWND, data: isize) -> i32 {
+        use windows_sys::Win32::Graphics::Dwm::*;
+        let scan = &mut *(data as *mut Scan);
+        let r = scan.monitor;
         let mut b = RECT::default();
-        if fg.is_null() || fg == h || fg == GetShellWindow() {
-            return false;
+        if fg == scan.panel
+            || IsWindowVisible(fg) == 0
+            || IsIconic(fg) != 0
+            || GetWindowRect(fg, &mut b) == 0
+            || b.right <= r.left
+            || b.left >= r.right
+            || b.bottom <= r.top
+            || b.top >= r.bottom
+            || fg == GetShellWindow()
+        {
+            return 1;
+        }
+        let mut cloaked = 0u32;
+        DwmGetWindowAttribute(
+            fg,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32).cast(),
+            4,
+        );
+        if cloaked != 0 {
+            return 1;
         }
         let mut class = [0u16; 64];
         let n = GetClassNameW(fg, class.as_mut_ptr(), 64);
         if matches!(
             String::from_utf16_lossy(&class[..n as usize]).as_str(),
-            "Progman" | "WorkerW"
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
         ) {
-            return false;
+            return 1;
         }
-        GetWindowRect(fg, &mut b) != 0
-            && b.left <= r.left
-            && b.top <= r.top
-            && b.right >= r.right
-            && b.bottom >= r.bottom
-            && IsZoomed(fg) == 0
+        if covers(b, r) {
+            let mut client = RECT::default();
+            let mut origin = POINT::default();
+            if GetClientRect(fg, &mut client) != 0 && ClientToScreen(fg, &mut origin) != 0 {
+                client.left = origin.x;
+                client.top = origin.y;
+                client.right += origin.x;
+                client.bottom += origin.y;
+                if covers(client, r) {
+                    scan.found = true;
+                    return 0;
+                }
+            }
+        }
+        let style = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        i32::from(
+            style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) != 0
+                || b.right - b.left < (r.right - r.left) / 3
+                || b.bottom - b.top < (r.bottom - r.top) / 3,
+        )
     }
+    let mut scan = Scan {
+        panel: h,
+        monitor: r,
+        found: false,
+    };
+    unsafe {
+        EnumWindows(Some(visit), (&mut scan as *mut Scan) as isize);
+    }
+    scan.found
 }
 pub fn place(h: HWND, r: RECT, w: i32, height: i32) {
     unsafe {

@@ -297,15 +297,16 @@ impl App {
         let count = self.web.input.len();
         let mut cleared = false;
         let mut again = false;
-        ui.horizontal(|ui| {
+        widgets::row(ui, 32., |ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            ui.add_space(2.);
-            ui.label(plain(
-                format!("{count} / 500 bytes"),
-                12.,
-                if count > 500 { RED } else { TEXT_3 },
-            ));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(9.);
+                ui.label(plain(
+                    format!("{count} / 500 bytes"),
+                    12.,
+                    if count > 500 { RED } else { TEXT_2 },
+                ));
+                ui.add_space(8.);
                 if count > 0 {
                     if widgets::fired(&widgets::button(ui, "Clear", Kind::Plain)) {
                         cleared = true;
@@ -1031,6 +1032,7 @@ impl App {
                     .iter()
                     .rposition(|(time, _)| *time >= 0 && *time <= ms);
                 ScrollArea::vertical()
+                    .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .id_salt("lyrics-list")
                     .max_height(156.)
                     .auto_shrink([false, true])
