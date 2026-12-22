@@ -1,0 +1,164 @@
+# Ravenotch
+
+Ravenotch is a compact desktop panel for Windows 11. It attaches to the top edge of a monitor and keeps media controls, tasks, notes, files, and system tools one click away.
+
+The app is written in Rust. It uses a small Win32 layered window and a software rasterizer, with no WebView, Electron, or background service.
+
+## What Ravenotch does
+
+At rest, Ravenotch is a black notch centered on the top edge of the selected display. It shows the local clock and date, and can expand to show active media playback, synced lyrics, or a running focus timer. Clicking the notch or pressing `Ctrl+Alt+Space` opens Home.
+
+Home shows a large clock, a seven-day strip that opens Calendar on the chosen date, a weather summary, a quick note, today's tasks, and media controls. Each feature also has its own page. You can reorder or hide pages in Settings, switch monitors, change the global shortcut, and enable launch at sign-in.
+
+The window reserves 34 logical pixels at the top of the selected display, plus a 2 physical pixel gap below the compact notch. The open panel is 612 logical pixels wide and grows with its content up to 460 logical pixels high. Windows reduced-motion settings are honored, and idle rendering stops when nothing is changing.
+
+## Requirements
+
+- Windows 11 x64 (build 22000 or later)
+- A display with at least 612 logical pixels of width
+- Audio output for media and Control Center volume controls
+- Wi-Fi and Bluetooth hardware for the corresponding Control Center panels
+
+The build requires Rust with the MSVC toolchain. Inno Setup 6 is required only to build the installer.
+
+## Install
+
+Download `Ravenotch-0.1.0-Setup-x64.exe` from the [latest release](../../releases/latest) and run it.
+
+The installer:
+
+- installs for the current user in `%LOCALAPPDATA%\Programs\Ravenotch`, without administrator rights;
+- adds a Start Menu shortcut and an optional desktop shortcut;
+- can open Ravenotch when setup finishes;
+- registers an uninstaller in Windows Settings under Installed apps.
+
+Releases are not code-signed, so Windows SmartScreen may show a warning before the installer runs.
+
+Uninstalling removes the application and its Start Menu shortcut. It keeps `%LOCALAPPDATA%\Ravenotch`, which contains settings and File Shelf copies. If the startup entry points to the copy being removed, the uninstaller removes that entry as well.
+
+### Portable executable
+
+The `Ravenotch.exe` produced by the build also runs on its own. Keep `Inter-OFL.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
+
+## Using Ravenotch
+
+| Action | How |
+| --- | --- |
+| Open Home | Click the compact notch or press `Ctrl+Alt+Space` |
+| Choose another shortcut key | Settings, then Global shortcut (`Space`, `N`, `R`, or `I`) |
+| Close the open panel | Press `Esc`, or click outside if Collapse on focus loss is enabled |
+| Move between pages | Use the arrow buttons, or `Left` and `Right` outside a text field |
+| Open the tray menu | Right-click the Ravenotch icon in the notification area |
+| Add files to File Shelf | Drop files on the notch, or use Add files on File Shelf |
+| Open Settings from the tray | Tray menu, then Settings |
+
+Ordinary activation always opens Home. Dropping files opens File Shelf, and the tray Settings command opens Settings directly.
+
+The tray menu has Open, Settings, and Quit. Closing the open panel returns it to the notch; Quit exits Ravenotch.
+
+## Pages
+
+| Page | What it does |
+| --- | --- |
+| Home | Clock, week strip, weather summary, quick note, tasks and events, and media controls |
+| Calendar | Month view with events, dated tasks, and an agenda for the selected day |
+| Control Center | Output and microphone levels, mute, display power, Wi-Fi, Bluetooth, power plans, and Windows shortcuts |
+| Media | Active or selected session, artwork, transport controls, timeline, and lyrics |
+| Tasks | Add, edit, complete, schedule, and remove tasks; events from Calendar appear alongside dated tasks |
+| Focus | Pomodoro timer with 25, 5, and 15 minute defaults, optional task, long break after four sessions, and recovery across restarts |
+| File Shelf | Persistent local copies added by picker or drag and drop, with copy, drag-out, and confirmed removal |
+| Clipboard History | Optional in-memory list of up to 20 text copies for the current session |
+| Translate | English to Indonesian and Indonesian to English translation through MyMemory |
+| Weather | Manual city search, Celsius current conditions, five-day high and low chart, and precipitation |
+| System Monitor | CPU, memory, disk, and network readings sampled once per second while the page is visible |
+| Settings | Monitor, shortcut, startup, page order and visibility, online permissions, appearance, and behavior |
+
+Hardware-backed controls depend on drivers and devices exposed to Windows. Ravenotch shows an error or an empty state when Windows cannot provide a device, media session, or network response.
+
+## Privacy and network access
+
+Ravenotch uses no account, analytics, telemetry, or crash reporting. It contacts a network service only after you enable that service on its page and grant permission for it. You can revoke each permission later in Settings.
+
+Local data lives in `%LOCALAPPDATA%\Ravenotch`:
+
+- `state.json` stores settings, tasks, events, page order, the quick note, selected city and coordinates, focus timer state, and saved translation direction.
+- `Shelf\` stores independent copies of files added to File Shelf. Removing a shelf copy does not touch the original file.
+- `state.bak` is created when an existing state file cannot be read, so the previous data remains available.
+
+Clipboard entries, translation text and results, lyrics, the LRCLIB contact field, and live weather data stay in memory for the current session and are not written to `state.json`. Clipboard history is off until you enable it. Text copied from apps that mark it to be excluded from clipboard history is ignored.
+
+Online features send data only when used:
+
+| Service | When it is contacted | Data sent | Service terms |
+| --- | --- | --- | --- |
+| [MyMemory](https://mymemory.translated.net/) | After you pause typing for one second on Translate, or press Translate again | Text to translate, up to 500 bytes, and the selected language pair | [Usage limits](https://mymemory.translated.net/doc/usagelimits.php) |
+| [Open-Meteo](https://open-meteo.com/) | When you search for a city, and to refresh its forecast while Weather is open | City search text, or selected coordinates | [Terms](https://open-meteo.com/en/terms) and [license](https://creativecommons.org/licenses/by/4.0/) |
+| [LRCLIB](https://lrclib.net/) | When you press Find lyrics | Artist, track title, album and duration when available, plus the contact email or project URL you enter | [API notes](https://lrclib.net/docs.txt) |
+
+The LRCLIB contact field is kept only in memory for the current session and is cleared when the app exits. Weather data is attributed to Open-Meteo in the Weather page. Review each provider's terms before using these features or redistributing builds that include them.
+
+## Build from source
+
+Install the Rust stable toolchain with the `x86_64-pc-windows-msvc` target and Visual Studio Build Tools with the Desktop development with C++ workload. Then run:
+
+```powershell
+cargo build --release --locked
+```
+
+The executable is written to `target\release\ravenotch.exe`. Run it directly, or copy it next to `assets\fonts\OFL.txt` renamed to `Inter-OFL.txt` for a portable folder.
+
+For a release executable without local build paths, use the packaging script described below. It rebuilds with `--remap-path-prefix` and verifies that the local project, user profile, and Rust toolchain paths do not appear in the binary.
+
+## Test
+
+```powershell
+cargo fmt --check
+cargo clippy --locked --release -- -D warnings
+cargo test --locked --release
+```
+
+The default test suite has no network dependency. It covers settings validation and migration, task and calendar logic, Shelf copy isolation, lyric parsing, spring timing, and surface edge rendering.
+
+An optional live test sends public test phrases to Open-Meteo and MyMemory. Run it only when you intend to contact those services:
+
+```powershell
+cargo test --locked --release -- --ignored
+```
+
+The PowerShell scripts in `tests\` exercise the running app against an isolated `%LOCALAPPDATA%`. `window.ps1` drives the real window and takes captures in `%TEMP%\RavenotchTests`; `measure.ps1` samples CPU time and private working set for the launched test process. They expect a build at `target\release\ravenotch.exe`. Quit any running copy of Ravenotch before using them so the test instance can acquire the single-instance mutex.
+
+## Package for distribution
+
+1. Install [Inno Setup 6](https://jrsoftware.org/isinfo.php). The build script looks in the default per-user and machine-wide install folders, or accepts `-Compiler`.
+2. Run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.1.0-Setup-x64.exe`; the build script ignores `dist\` and `target\`, so neither package is committed.
+
+The installer definition is in `packaging\Ravenotch.iss`. It uses a stable application ID for upgrades and includes `Inter-OFL.txt` beside the installed executable.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src\main.rs` | Window lifecycle, page routing, persistence, shared state |
+| `src\native.rs` | Win32 integration: layered surface, app bar, tray, hotkey, clipboard, startup entry |
+| `src\desktop.rs` | Event loop, winit window, software-rendered presentation |
+| `src\pages.rs`, `src\home.rs`, `src\strip.rs` | Pages, Home, compact view, and navigation |
+| `src\agenda.rs`, `src\media.rs`, `src\online.rs`, `src\devices.rs` | Calendar and tasks, media sessions, online features, hardware controls |
+| `src\shelf.rs`, `src\sprint.rs` | File Shelf storage and panel spring animation |
+| `src\surface.rs`, `src\theme.rs`, `src\widgets.rs`, `src\icons.rs` | Layered surface mask, palette and type, controls, vector icons |
+| `assets\fonts\` | Inter Regular and SemiBold with the SIL Open Font License |
+| `packaging\` | Installer script and reproducible release build script |
+| `tests\` | Window automation, performance sampler, and work-area probe |
+| `docs\adr\` | Architecture decisions for rendering and work-area reservation |
+| `DESIGN.md`, `GLOSSARY.md` | Visual behavior and terminology |
+
+## License
+
+No license is granted for the Ravenotch source code or binaries.
+
+Inter is licensed under the SIL Open Font License 1.1. The license text ships in `assets\fonts\OFL.txt` and is installed as `Inter-OFL.txt`. Rust dependencies remain under their respective licenses as listed in `Cargo.lock` and their package metadata.

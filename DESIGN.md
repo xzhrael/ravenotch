@@ -1,0 +1,38 @@
+# Ravenotch
+
+Ravenotch is a desktop utility for Windows 11 x64. The interface uses English.
+
+## Form and behavior
+
+Home anchors the week to a large local clock. The blue circle marks today and each date opens Calendar. Weather and Quick note share the right column to keep playback controls within reach. Weather plots five days on a shared temperature scale, with warm orange highs and cool blue lows. Precipitation sits under the corresponding date. Media puts playback controls beside the title and the Lyrics button at the end of the timeline to keep the cover visible while seeking. Control Center keeps the two audio sliders aligned for comparison, with Windows shortcuts alongside them. An eight-pixel gap separates neighboring controls.
+
+The black panel meets the top edge of the selected display. Concave shoulders flow into rounded lower corners. Embedded Inter Regular and SemiBold distinguish labels from headings. Related controls share a dark gray surface with inset dividers. The selected tab slides on a neutral track. Blue marks primary actions, while green switches indicate enabled settings. Icons are drawn in `src/icons.rs`. The palette and type scale live in `src/theme.rs`.
+
+Click the notch or press Ctrl+Alt+Space to open Home. Calendar and Focus use two columns. The expanded panel measures 612 logical pixels across and adjusts its height to the content, up to 460 logical pixels. Escape closes the current view. Settings controls whether the panel collapses on focus loss and hides over fullscreen apps. Honor Windows reduced motion and avoid continuous rendering. Previous and Next wrap through the visible pages in the same order as the tabs and two-column picker.
+
+Use [Meet Notch](https://www.youtube.com/watch?v=evf-Ct_pw5A) as a reference for compact playback and focus. At rest the notch shows the local 24-hour clock and date, refreshed at minute boundaries. Blue bars indicate playback. An active lyric occupies the center. The blue countdown arc shows the remaining fraction of the focus period. On expansion the surface grows from the top and reveals content. On collapse the outgoing content fades upward before the compact view returns.
+
+The opening spring uses a 0.40 s response and 0.80 damping ratio; closing uses 0.35 s and 1.0. Width, height, corner radius and content opacity share the spring state. Intermediate samples advance from real elapsed time, so motion does not depend on frame rate. Reversing mid-flight keeps the current position and velocity. With Windows animation effects off, values jump straight to their targets.
+
+The resting height stays at 34 logical pixels across all activities. Reserve that height plus two physical pixels on the selected display. The expanded panel overlays the desktop without resizing other windows.
+
+## Acceptance criteria
+
+1. Calendar: local monthly agenda, events and dated tasks.
+2. Control Center: microphone and output levels, mute, display, Wi-Fi, Bluetooth and power plans.
+3. Media: active or selected session, artwork, time, supported transport controls, synced or plain lyrics via LRCLIB or local files.
+4. Tasks: create, edit, complete and remove tasks with optional due dates.
+5. Pomodoro: optional task, 25/5/15 minutes, long break after four sessions, manual transitions, pause, skip and recover after sleep or restart.
+6. File Shelf: persistent local copies, file picker and drop, confirmed removal and drag out.
+7. Clipboard History: opt in, up to 20 text entries in memory, pause, delete and clear. Respect exclusion markers.
+8. Translate: English and Indonesian, reverse direction, automatic after one second idle, cancel pending work on exit, discard stale responses.
+9. Weather: manual city, Celsius, five days, refresh after 30 minutes on access.
+10. System Monitor: one-second CPU, RAM, disk and network samples only while visible.
+11. Settings: monitor, shortcut, login, page order and visibility, permissions, appearance and behavior. Tray: Open, Settings, Quit.
+12. Home: time, date, weather, tasks, quick note and media. Ordinary opens always return here.
+
+## Boundaries
+
+Portable Rust executable. No account. Network services require separate consent. Check [Open-Meteo](https://open-meteo.com/en/terms), [MyMemory](https://mymemory.translated.net/doc/usagelimits.php) and [LRCLIB](https://lrclib.net/docs.txt) before any public distribution. Keep clipboard, lyrics and translations out of persistent state.
+
+Target under 0.5% mean machine CPU and 5 MiB mean private working set during five stable idle minutes in release mode. Measure playback, animation and monitoring separately.

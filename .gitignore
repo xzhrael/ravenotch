@@ -1,0 +1,47 @@
+# Rust builds and release packages
+/target/
+/dist/
+*.pdb
+*.exe
+*.msi
+*.msix
+*.zip
+*.profraw
+
+# Local app data, diagnostics and desktop captures
+state.json
+state.tmp
+state.bak
+Shelf/
+/docs/verification.md
+/docs/*.png
+/captures/
+/screenshots/
+*.log
+*.dmp
+*.tmp
+*.bak
+
+# Credentials and signing material
+.env
+.env.*
+!.env.example
+.cargo/credentials
+.cargo/credentials.toml
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.token
+
+# Editor and OS metadata
+.idea/
+.vscode/
+.vs/
+*.user
+*.suo
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store

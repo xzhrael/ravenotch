@@ -1,0 +1,242 @@
+use super::*;
+use windows::{
+    Media::Control::*,
+    Storage::Streams::DataReader,
+    Win32::{
+        Media::Audio::*,
+        System::{Com::*, WinRT::*},
+    },
+};
+type Session = GlobalSystemMediaTransportControlsSession;
+type Manager = GlobalSystemMediaTransportControlsSessionManager;
+#[derive(Default, PartialEq, Clone)]
+pub struct Track {
+    pub apps: Vec<String>,
+    pub source: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    pub position: i64,
+    pub duration: i64,
+    pub controls: [bool; 4],
+    pub error: String,
+}
+pub enum Command {
+    Source(String),
+    Previous,
+    Next,
+    Play,
+    Seek(i64),
+    Refresh,
+}
+pub fn radios() -> [String; 2] {
+    use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+    let mut labels = [String::new(), String::new()];
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+    if let Ok(list) = Radio::GetRadiosAsync().and_then(|r| r.join()) {
+        for radio in list {
+            let i = match radio.Kind() {
+                Ok(RadioKind::WiFi) => 0,
+                Ok(RadioKind::Bluetooth) => 1,
+                _ => continue,
+            };
+            labels[i] = match radio.State() {
+                Ok(RadioState::On) => "On",
+                Ok(RadioState::Off) => "Off",
+                Ok(RadioState::Disabled) => "Disabled",
+                _ => "",
+            }
+            .into();
+        }
+    }
+    labels
+}
+fn source(s: &Session) -> String {
+    s.SourceAppUserModelId().unwrap_or_default().to_string()
+}
+fn art(props: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<ColorImage> {
+    let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+    let size = stream.Size().ok()?;
+    if size > 4_000_000 {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    let mut buf = vec![0; reader.LoadAsync(size as u32).ok()?.join().ok()? as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+    let img = image::load_from_memory(&buf)
+        .ok()?
+        .thumbnail(160, 160)
+        .to_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        &img,
+    ))
+}
+fn read(
+    m: &Manager,
+    chosen: &str,
+    old: &Track,
+    cmd: Command,
+) -> windows::core::Result<(Track, Option<ColorImage>)> {
+    let mut tr = Track::default();
+    let mut selected = None;
+    for s in m.GetSessions()? {
+        let name = source(&s);
+        if name == chosen {
+            selected = Some(s);
+        }
+        tr.apps.push(name);
+    }
+    let Some(s) = selected.or_else(|| {
+        if chosen.is_empty() {
+            m.GetCurrentSession().ok()
+        } else {
+            None
+        }
+    }) else {
+        return Ok((tr, None));
+    };
+    tr.source = source(&s);
+    let done = match cmd {
+        Command::Next => s.TrySkipNextAsync()?.join()?,
+        Command::Previous => s.TrySkipPreviousAsync()?.join()?,
+        Command::Play => s.TryTogglePlayPauseAsync()?.join()?,
+        Command::Seek(t) => s.TryChangePlaybackPositionAsync(t * 10_000_000)?.join()?,
+        _ => true,
+    };
+    if !done {
+        tr.error = "Player declined the command. Try the player directly.".into()
+    }
+    let p = s.TryGetMediaPropertiesAsync()?.join()?;
+    tr.title = p.Title()?.to_string();
+    tr.artist = p.Artist()?.to_string();
+    tr.album = p.AlbumTitle()?.to_string();
+    let info = s.GetPlaybackInfo()?;
+    tr.playing =
+        info.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+    let c = info.Controls()?;
+    tr.controls = [
+        c.IsPreviousEnabled()?,
+        c.IsPlayPauseToggleEnabled()?,
+        c.IsNextEnabled()?,
+        c.IsPlaybackPositionEnabled()?,
+    ];
+    if let Ok(t) = s.GetTimelineProperties() {
+        tr.duration = t.EndTime()?.Duration / 10_000_000;
+        tr.position = t.Position()?.Duration / 10_000_000;
+        if tr.playing {
+            let stamp = t.LastUpdatedTime()?.UniversalTime / 10_000_000 - 11644473600;
+            if stamp > 0 {
+                tr.position += (now() - stamp).max(0);
+            }
+        }
+        tr.position = tr.position.clamp(0, tr.duration.max(0));
+    }
+    let cover = if old.title != tr.title || old.artist != tr.artist || old.source != tr.source {
+        art(&p)
+    } else {
+        None
+    };
+    Ok((tr, cover))
+}
+pub fn worker(out: Sender<Event>, ctx: Context) -> Sender<Command> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = RoInitialize(RO_INIT_MULTITHREADED);
+        }
+        let mut manager = None;
+        let mut old = Track::default();
+        let mut chosen = String::new();
+        let mut cmd = Command::Refresh;
+        loop {
+            if let Command::Source(ref s) = cmd {
+                chosen = s.clone()
+            }
+            if manager.is_none() {
+                manager = Manager::RequestAsync().and_then(|op| op.join()).ok();
+            }
+            let result = manager
+                .as_ref()
+                .and_then(|m| read(m, &chosen, &old, cmd).ok());
+            let (track, cover) = result.unwrap_or_else(|| {
+                manager = None;
+                (
+                    Track {
+                        error: "Cannot read playback. Check media permissions and retry.".into(),
+                        ..Default::default()
+                    },
+                    None,
+                )
+            });
+            if old != track {
+                old = track.clone();
+                if out.send(Event::Media(track, cover)).is_err() {
+                    break;
+                }
+                ctx.request_repaint()
+            }
+            cmd = match rx.recv_timeout(Duration::from_secs(if old.playing { 2 } else { 5 })) {
+                Ok(c) => c,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Command::Refresh,
+                _ => break,
+            };
+        }
+    });
+    tx
+}
+fn audio(input: bool) -> windows::core::Result<(Endpoints::IAudioEndpointVolume, i32, bool)> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let endpoint: Endpoints::IAudioEndpointVolume = devices
+            .GetDefaultAudioEndpoint(if input { eCapture } else { eRender }, eMultimedia)?
+            .Activate(CLSCTX_ALL, None)?;
+        let v = (endpoint.GetMasterVolumeLevelScalar()? * 100.).round() as i32;
+        let muted = endpoint.GetMute()?.as_bool();
+        Ok((endpoint, v, muted))
+    }
+}
+pub fn volume(ui: &mut Ui, input: bool) -> windows::core::Result<()> {
+    use crate::icons::Icon;
+    unsafe {
+        let (endpoint, v, muted) = audio(input)?;
+        let mut v = v as f32;
+        ui.horizontal(|ui| -> windows::core::Result<()> {
+            ui.spacing_mut().item_spacing.x = 6.;
+            ui.add_space(6.);
+            let (icon, label, color) = match (input, muted) {
+                (true, true) => (Icon::MicOff, "Unmute microphone", RED),
+                (true, false) => (Icon::Mic, "Mute microphone", TEXT),
+                (false, true) => (Icon::SpeakerSlash, "Unmute output", RED),
+                (false, false) => (Icon::Speaker, "Mute output", TEXT),
+            };
+            if widgets::fired(
+                &widgets::round_button(ui, icon, label, 34., CARD_HI, color).on_hover_text(label),
+            ) {
+                endpoint.SetMute(!muted, std::ptr::null())?;
+                ui.ctx().request_repaint();
+            }
+            let (caption, _) = ui.allocate_exact_size(vec2(80., 22.), Sense::hover());
+            ui.painter().text(
+                caption.left_center(),
+                Align2::LEFT_CENTER,
+                if input { "Microphone" } else { "Output" },
+                semi(13.),
+                TEXT,
+            );
+            let sw = (ui.available_width() - 58.).max(60.);
+            if widgets::slider(ui, &mut v, 0., 100., sw).changed() {
+                endpoint.SetMasterVolumeLevelScalar(v / 100., std::ptr::null())?;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.);
+                ui.label(plain(format!("{v:.0}%"), 13., TEXT_2));
+            });
+            Ok(())
+        })
+        .inner
+    }
+}
