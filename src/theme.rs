@@ -68,7 +68,11 @@ pub fn tween(ctx: &Context, id: impl std::hash::Hash, on: bool, secs: f32) -> f3
 }
 
 pub fn install(ctx: &Context, motion: bool) {
-    let mut fonts = FontDefinitions::default();
+    // Every window only needs Inter, not egui's unused default font families.
+    let mut fonts = FontDefinitions {
+        font_data: Default::default(),
+        families: Default::default(),
+    };
     fonts.font_data.insert(
         "Inter".into(),
         FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf")).into(),
@@ -82,6 +86,9 @@ pub fn install(ctx: &Context, motion: bool) {
         .insert(semi_family(), vec!["Inter SemiBold".into(), "Inter".into()]);
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     proportional.insert(0, "Inter".into());
+    fonts
+        .families
+        .insert(FontFamily::Monospace, vec!["Inter".into()]);
     ctx.set_fonts(fonts);
 
     let mut style = Style {

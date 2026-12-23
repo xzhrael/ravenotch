@@ -212,8 +212,6 @@ impl App {
             unreachable!()
         };
         let h = win.hwnd.get() as native::Handle;
-        let motion = native::motion();
-        theme::install(&ctx, motion);
         let (tx, rx) = channel();
         native::init(h, tx.clone(), ctx.clone());
         let mut state = defaults();
@@ -226,6 +224,8 @@ impl App {
                 notice = "Saved data could not be read. Check the backup in LocalAppData.".into();
             }
         }
+        let motion = state["animations"] != false && native::motion();
+        theme::install(&ctx, motion);
         let key_ok = native::hotkey(h, state["key"].as_u64().unwrap_or(32) as u32);
         if state["clipboard"] == true && !native::listen(h, true) {
             state["clipboard"] = json!(false);
@@ -317,13 +317,24 @@ impl App {
             self.notice = "Could not save changes. Check disk space and folder permissions.".into();
         }
     }
-    fn display(&self) -> native::Display {
-        self.monitors
+    fn monitor<'a>(monitors: &'a [native::Display], state: &Value) -> Option<&'a native::Display> {
+        monitors
             .iter()
-            .find(|d| self.state["monitor"] == d.name)
-            .or(self.monitors.first())
+            .find(|d| state["monitor"] == d.name)
+            .or(monitors.first())
+    }
+    fn display(&self) -> native::Display {
+        Self::monitor(&self.monitors, &self.state)
             .cloned()
             .unwrap_or_default()
+    }
+    fn refresh_motion(&mut self, ctx: &Context) {
+        let motion = self.motion_enabled();
+        if self.motion != motion {
+            self.motion = motion;
+            ctx.style_mut(|s| s.animation_time = if motion { 0.2 } else { 0. });
+            ctx.request_repaint();
+        }
     }
     fn set_open(&mut self, ctx: &Context, on: bool) {
         self.wallpaper.open = false;
@@ -539,12 +550,8 @@ impl App {
             self.notice = "Could not hide the Windows taskbar safely.".into();
         }
         self.auto_lyrics(ctx);
-        let motion = self.motion_enabled();
-        if motion != self.motion {
-            self.motion = motion;
-            ctx.style_mut(|s| s.animation_time = if motion { 0.2 } else { 0. });
-        }
-        let d = self.display();
+        let fallback = native::Display::default();
+        let d = Self::monitor(&self.monitors, &self.state).unwrap_or(&fallback);
         let mut r = d.rect;
         let scale = ctx.pixels_per_point();
         let floating = self.state["floating"] == true;
@@ -559,7 +566,7 @@ impl App {
         }
         r.top += gap;
         if !self.work_area.reserve(
-            &d,
+            d,
             gap + (COMPACT_HEIGHT * scale).round() as i32 + (gap - 4).max(2),
         ) {
             self.notice = "Windows could not reserve the top edge. Restart Ravenotch.".into();

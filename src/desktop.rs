@@ -30,6 +30,7 @@ struct Desktop {
     visibility_at: Instant,
     fullscreen_at: Instant,
     date: NaiveDate,
+    startup_trim: bool,
 }
 struct AuxWindow {
     search: Option<launcher::Search>,
@@ -105,7 +106,7 @@ impl AuxWindow {
             window,
             ctx,
             state,
-            renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra),
+            renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(false),
             pixels: Vec::new(),
             section: 0,
             deadline: None,
@@ -208,8 +209,9 @@ impl AuxWindow {
                 v.app.go(&v.ctx, HOME, 1.);
             }
             v.app.persist();
+            v.app.refresh_motion(&v.ctx);
             self.ctx
-                .style_mut(|s| s.animation_time = if v.app.motion_enabled() { 0.2 } else { 0. });
+                .style_mut(|s| s.animation_time = if v.app.motion { 0.2 } else { 0. });
             v.window.request_redraw();
         }
         !close
@@ -289,8 +291,8 @@ impl View {
         } else {
             h
         };
-        self.pixels.resize(w * rows, [0; 4]);
-        self.pixels.fill([0, 0, 0, 255]);
+        self.pixels.clear();
+        self.pixels.resize(w * rows, [0, 0, 0, 255]);
         let mut buf = BufferMutRef::new(&mut self.pixels, w, rows);
         self.renderer.render(
             &mut buf,
@@ -413,7 +415,7 @@ impl ApplicationHandler<Wake> for Desktop {
             window,
             ctx,
             state,
-            renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra),
+            renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(false),
             pixels: vec![],
             surface: None,
             outgoing: None,
@@ -492,6 +494,10 @@ impl ApplicationHandler<Wake> for Desktop {
                 _ if response.repaint => s.window.request_redraw(),
                 _ => {}
             }
+            if aux.is_none() {
+                v.trimmed = false;
+                v.idle_since = Some(Instant::now());
+            }
             return;
         }
         if v.window.id() != id {
@@ -555,6 +561,18 @@ impl ApplicationHandler<Wake> for Desktop {
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
+        if self.startup_trim {
+            if let Some(v) = &self.view {
+                self.startup_trim = false;
+                if v.app.state["memorySaver"] != false
+                    && !v.app.open
+                    && v.app.opacity == 0.
+                    && v.app.island[3] == 0.
+                {
+                    native::release_idle_pages();
+                }
+            }
+        }
         if now >= self.visibility_at {
             self.visibility_at = now + Duration::from_millis(250);
             if let Some(v) = &mut self.view {
@@ -588,7 +606,7 @@ impl ApplicationHandler<Wake> for Desktop {
                     && self.search.is_none()
                     && v.outgoing.is_none()
                     && v.idle_since
-                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(8))
+                        .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
                 {
                     if v.last.elapsed() >= Duration::from_millis(750) {
                         v.pixels = Vec::new();
@@ -601,9 +619,8 @@ impl ApplicationHandler<Wake> for Desktop {
                         native::release_idle_pages();
                     }
                 }
-                if app.motion != app.motion_enabled()
-                    || (app.open && app.page == 0 && date != self.date)
-                {
+                app.refresh_motion(&v.ctx);
+                if app.open && app.page == 0 && date != self.date {
                     v.window.request_redraw();
                 }
             }
@@ -647,6 +664,7 @@ pub fn run() {
         fullscreen_at: Instant::now(),
         date: Local::now().date_naive(),
         view: None,
+        startup_trim: true,
     };
     el.run_app(&mut desktop).unwrap();
 }

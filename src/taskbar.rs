@@ -64,8 +64,12 @@ pub fn guard() {
     let mut hidden = Vec::new();
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(h) = line.parse::<usize>() else { break };
+        let first = hidden.is_empty();
         if !hidden.contains(&h) {
             hidden.push(h);
+        }
+        if first {
+            native::release_idle_pages();
         }
     }
     restore(&hidden);

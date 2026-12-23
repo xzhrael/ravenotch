@@ -153,6 +153,7 @@ pub fn present_settings(hwnd: HWND, pixels: &[Pixel], w: usize, h: usize) {
     }
 }
 pub struct Surface {
+    dirty_rows: usize,
     backdrop: backdrop::Backdrop,
     pub size: (usize, usize),
     dc: HDC,
@@ -205,6 +206,7 @@ impl Surface {
                 return None;
             }
             Some(Self {
+                dirty_rows: h,
                 backdrop: Default::default(),
                 size: (w, h),
                 dc,
@@ -224,8 +226,24 @@ impl Surface {
         let hwnd = app.h;
         let (w, h) = self.size;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
-        composite(dst, src, w, app.shape, scale, app.radius, app.floating);
         let [width, height, gap, progress] = app.island;
+        let rows = if height > 0. {
+            h
+        } else {
+            (app.shape.y.ceil() as usize).min(h)
+        };
+        // Include the previous extent once to erase pixels exposed by a collapse.
+        let dirty = self.dirty_rows.max(rows).max(1).min(h);
+        self.dirty_rows = rows;
+        composite(
+            &mut dst[..dirty * w],
+            src,
+            w,
+            app.shape,
+            scale,
+            app.radius,
+            app.floating,
+        );
         if height > 0. && progress > 0. && app.shape.y > 0. {
             let start = app.shape.y.ceil() as usize;
             let top = ((COMPACT_HEIGHT + gap) * scale).round() as usize;
@@ -245,11 +263,6 @@ impl Surface {
         }
         if app.reveal < 1. && app.shape.y > 0. {
             let shift = (1. - app.reveal) * 12. * scale;
-            let rows = if height > 0. {
-                h
-            } else {
-                (app.shape.y.ceil() as usize).min(h)
-            };
             let offset = shift.floor() as usize * w;
             let fraction = (shift.fract() * 256.) as u32;
             for i in 0..rows * w {
@@ -260,11 +273,6 @@ impl Surface {
                 });
             }
         }
-        let rows = if height > 0. {
-            h
-        } else {
-            (app.shape.y.ceil() as usize).min(h)
-        };
         let mut material = backdrop::Material::read(&app.state, false);
         material.blur &= app.reveal > 0.;
         let split = (app.shape.y.ceil() as usize).min(rows);
@@ -278,7 +286,7 @@ impl Surface {
             island_top,
             app.reveal * progress,
         );
-        self.upload(hwnd, app.reveal)
+        self.upload_rows(hwnd, app.reveal, dirty)
     }
     pub fn search(
         &mut self,
@@ -312,6 +320,9 @@ impl Surface {
         self.upload(hwnd, progress)
     }
     fn upload(&self, hwnd: HWND, alpha: f32) -> bool {
+        self.upload_rows(hwnd, alpha, self.size.1)
+    }
+    fn upload_rows(&self, hwnd: HWND, alpha: f32, rows: usize) -> bool {
         let (w, h) = self.size;
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -332,6 +343,27 @@ impl Surface {
             }
             let mut bounds = RECT::default();
             GetWindowRect(hwnd, &mut bounds);
+            if rows < h && flags == desired {
+                let dirty = RECT {
+                    left: 0,
+                    top: 0,
+                    right: w as i32,
+                    bottom: rows as i32,
+                };
+                let info = UPDATELAYEREDWINDOWINFO {
+                    cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    hdcSrc: self.dc,
+                    psize: &size,
+                    pptSrc: &POINT::default(),
+                    pblend: &blend,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: &dirty,
+                    ..Default::default()
+                };
+                if UpdateLayeredWindowIndirect(hwnd, &info) != 0 {
+                    return true;
+                }
+            }
             UpdateLayeredWindow(
                 hwnd,
                 null_mut(),
