@@ -1046,9 +1046,13 @@ impl App {
                                         .max_rect(toggle_rect)
                                         .layout(Layout::centered_and_justified(Direction::TopDown)),
                                     |ui| {
-                                        ui.add_enabled_ui(n != 10 && n != HOME, |ui| {
-                                            widgets::toggle(ui, &mut visible, NAMES[n])
-                                        })
+                                        ui.add_enabled_ui(
+                                            n != 10
+                                                && n != HOME
+                                                && !(n == TASKBAR
+                                                    && self.state["hideTaskbar"] == true),
+                                            |ui| widgets::toggle(ui, &mut visible, NAMES[n]),
+                                        )
                                         .inner
                                     },
                                 )

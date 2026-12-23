@@ -186,6 +186,7 @@ pub fn page_icon(n: usize) -> Icon {
         7 => Icon::Globe,
         8 => Icon::CloudSun,
         9 => Icon::Activity,
+        super::TASKBAR => Icon::Monitor,
         HOME => Icon::Home,
         _ => Icon::Gear,
     }

@@ -796,7 +796,7 @@ impl App {
         if self.show_lyrics {
             let width = ui.available_width();
             let gap = 16.;
-            let left = ((width - gap) * 0.30).round();
+            let left = ((width - gap) * 0.35).round();
             ui.allocate_ui_with_layout(
                 vec2(width, 188.),
                 Layout::left_to_right(Align::Min),

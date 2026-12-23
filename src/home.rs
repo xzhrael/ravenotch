@@ -99,7 +99,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(9.);
                         let mut enabled = match key {
-                            "idleHide" | "keepPlaying" => self.state[key] == true,
+                            "idleHide" | "keepPlaying" | "hideTaskbar" => self.state[key] == true,
                             _ => self.state[key] != false,
                         };
                         if widgets::toggle(ui, &mut enabled, label).changed() {

@@ -8,7 +8,7 @@ The app is written in Rust. It uses a small Win32 layered window and a software 
 
 At rest, Ravenotch is a black notch centered on the top edge of the selected display. It shows the local clock and date, active media playback, or a running focus timer. Clicking the notch or pressing `Ctrl+Alt+Space` opens Home.
 
-Home shows a large clock, a seven-day strip that opens Calendar on the chosen date, a weather summary, a quick note, today's tasks, media controls, and recent notifications. The top row has up to seven tabs. Planner groups Calendar, Tasks and Focus. System groups Control Center and System Monitor. Library groups File Shelf and Clipboard History. Media, Translate and Weather have their own tabs.
+Home shows a large clock, a seven-day strip that opens Calendar on the chosen date, a weather summary, a quick note, today's tasks, media controls, and recent notifications. The top row has up to seven tabs. Planner groups Calendar, Tasks and Focus. System groups Control Center, System Monitor and Taskbar. Library groups File Shelf and Clipboard History. Media, Translate and Weather have their own tabs.
 
 The window reserves 34 logical pixels at the top of the selected display, plus a 2 physical pixel gap below the compact notch. The open panel is 612 logical pixels wide and grows with its content up to 460 logical pixels high. Windows reduced-motion settings are honored, and idle rendering stops when nothing is changing.
 
@@ -50,6 +50,7 @@ The application icon is the original vector mark in `assets/icon.svg`, exported 
 | --- | --- |
 | Open Home | Click the compact notch or press `Ctrl+Alt+Space` |
 | Choose another shortcut key | Settings > General > Global shortcut (`Space`, `N`, `R`, or `I`) |
+| Open or close Search | `Alt+S` by default. Change it in Settings > Search. |
 | Close the open panel | Press `Esc`, or click outside if Collapse on focus loss is enabled |
 | Move between pages | Use the arrow buttons, or `Left` and `Right` outside a text field |
 | Open the tray menu | Right-click the Ravenotch icon in the notification area |
@@ -60,6 +61,22 @@ Ordinary activation always opens Home. File Shelf stays open while you select fi
 
 The tray menu has Open, Settings, and Quit. Closing the open panel returns it to the notch; Quit exits Ravenotch.
 
+### Search
+
+Press `Alt+S` and type parts of a name in any order. Use the arrow keys and Enter or click a result to open it. Middle-click an app to pin or unpin it. Pinned apps appear when the search field is empty. Right-click for available actions, including **Run as administrator** for desktop shortcuts and **Open file location** for local items. A shortcut's location is the folder containing the shortcut.
+
+Type a folder name directly or use `folder: projects` to see only matching folders. Press Enter to open the selected folder in File Explorer. Under **Settings > Search**, you can enable **Folders** and **Files** independently, choose a shortcut and set the result limit (3, 5, 7 or 10).
+
+Search covers Start menu shortcuts, packaged apps, common Windows settings and names in Desktop, Documents, Downloads, Pictures, Music and Videos. Use **Add folder** to include another location. The top-level folders themselves appear in results too. Hidden, system and reparse entries are skipped. Results update as folders are scanned. Closing Search discards the query and index. Pinned app names, targets and folder preferences are saved locally.
+
+### Taskbar
+
+Open **System > Taskbar** to switch windows. Hover over an icon for its title. Drag icons horizontally to change their order in Ravenotch for this session. Right-click to manage the window.
+
+The chevron beside Settings opens **System tray** inside Ravenotch. Each time you open it, Ravenotch matches Windows' cached icons to running apps and checks that Explorer still lists each icon. Some apps may be missing or show an older icon. Click to switch to an available window, or click Ravenotch to open Settings. Right-click for file location and taskbar settings. Apps without a visible window show these options on left-click too. Press Escape to dismiss the dropdown.
+
+**Settings > General > Hide the Windows taskbar** hides the taskbar on all monitors without changing the Windows auto-hide preference. Ravenotch keeps the Taskbar tab available while this is enabled. Turn the switch off or quit Ravenotch to restore the taskbar. A helper process restores the hidden bars if Ravenotch exits unexpectedly.
+
 ### Automatic lyrics
 
 Choose **Media > Lyrics > Enable auto lyrics** or **Settings > Online services > Enable auto lyrics** once. Start a song on Spotify or YouTube. Ravenotch follows the playing Windows media session unless you select a player. It compares LRCLIB results by title, artist, album and duration. In **Media**, select **Lyrics** to show or hide the scrolling lyrics beside the player. The compact view keeps the cover, title and playback bars visible as the lyrics change.
@@ -68,7 +85,7 @@ Windows can identify the browser without identifying the site. Ravenotch looks f
 
 ### Notifications
 
-Choose **Settings > Notifications > Preview** to try the animation and reply field locally. Turn on **Notifications** to show new Windows notifications in the notch. This is off by default. Windows must allow notification access. Ravenotch reads new entries in Notification Center, including entries that may have silent banners. It does not suppress the original Windows banner.
+Choose **Settings > Notifications > Preview** to try the animation and reply field locally. Turn on **Notifications** to show new Windows notifications in a separate island below the notch. This is off by default. Windows must allow notification access. Ravenotch reads new entries in Notification Center, including entries that may have silent banners. It does not suppress the original Windows banner.
 
 Previews wait while a page is open and close after ten seconds by default. Under **Notifications**, choose 3 to 30 seconds, turn off previews, mute them in fullscreen, hide message details, or disable replies. Hiding details also disables replies. Dismiss a preview with its close button or press Escape when Ravenotch has focus.
 

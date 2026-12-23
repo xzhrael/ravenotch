@@ -502,9 +502,10 @@ impl Inbox {
         let Some(b) = &mut self.current else { return };
         let fade = ((t - 0.28) / 0.72).clamp(0., 1.);
         let inset = (width - 440.).max(0.) * 0.5 + 24.;
+        let top = ui.max_rect().top();
         let rect = Rect::from_min_max(
-            pos2(inset, 8. - 10. * (1. - fade)),
-            pos2(width - inset, height),
+            pos2(inset, top + 8. - 10. * (1. - fade)),
+            pos2(width - inset, top + height),
         );
         let mut content = ui.new_child(
             UiBuilder::new()
@@ -535,7 +536,10 @@ impl Inbox {
         }
         let mut activate = false;
         if b.can_compose(self.policy) {
-            let hit = Rect::from_min_max(pos2(inset - 10., 0.), pos2(width - inset + 10., height));
+            let hit = Rect::from_min_max(
+                pos2(inset - 10., top),
+                pos2(width - inset + 10., top + height),
+            );
             let reply = ui
                 .interact(
                     Rect::from_min_max(hit.min, pos2(rect.right() - 36., hit.bottom())),

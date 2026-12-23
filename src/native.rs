@@ -10,6 +10,29 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 pub type Handle = HWND;
+pub fn prepare_search(h: Handle) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+    };
+    unsafe {
+        let disable = 1i32;
+        DwmSetWindowAttribute(
+            h,
+            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+            std::ptr::addr_of!(disable).cast(),
+            4,
+        );
+    }
+}
+
+pub fn show_search(h: Handle) {
+    // winit's visibility setter rewrites GWL_EXSTYLE after showing the window,
+    // dropping WS_EX_LAYERED until the next frame.
+    unsafe {
+        ShowWindow(h, SW_SHOW);
+        SetForegroundWindow(h);
+    }
+}
 pub fn centimeter(id: isize) -> f32 {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_RAW_DPI};
     let (mut x, mut y) = (0, 0);
@@ -157,7 +180,7 @@ impl Drop for WorkArea {
         }
     }
 }
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 pub fn first_instance() -> bool {
@@ -200,6 +223,7 @@ fn emit(e: Event) {
 }
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
     match msg {
+        WM_HOTKEY if w == 2 => emit(Event::Search),
         WM_HOTKEY => emit(Event::Toggle),
         WM_LBUTTONUP => emit(Event::PointerUp(pos2(
             l as i16 as f32,
@@ -240,6 +264,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize, _: usize, 
         WM_DESTROY => {
             tray(h, false);
             UnregisterHotKey(h, 1);
+            UnregisterHotKey(h, 2);
             RemoveClipboardFormatListener(h);
         }
         _ => {}

@@ -1,7 +1,7 @@
 use super::*;
 use icons::Icon;
 
-const SECTIONS: [(&str, Icon, Color32); 9] = [
+const SECTIONS: [(&str, Icon, Color32); 10] = [
     ("General", Icon::Gear, GRAY),
     ("Appearance", Icon::Monitor, INDIGO),
     ("Pages", Icon::List, ACCENT),
@@ -11,6 +11,7 @@ const SECTIONS: [(&str, Icon, Color32); 9] = [
     ("Focus", Icon::Timer, GREEN),
     ("Clipboard", Icon::Copy, ACCENT),
     ("Online services", Icon::Globe, SKY),
+    ("Search", Icon::Search, ACCENT),
 ];
 
 impl App {
@@ -96,9 +97,13 @@ impl App {
                         0 => {
                             self.general_settings(ui);
                             self.switches(ui,"Visibility",&[
+                                ("hideTaskbar","Hide the Windows taskbar"),
                                 ("autoHide","Hide in fullscreen"),
                                 ("idleHide","Auto-hide when idle"),
                             ]);
+                            if self.state["hideTaskbar"]==true{
+                                ui.label(plain("Switch windows under System > Taskbar. Turn this off or quit Ravenotch to restore the Windows taskbar.",13.,TEXT_2));
+                            }
                             if self.state["idleHide"]==true {
                                 self.choice(ui,"idleSeconds","Hide after",&["2 s","5 s","10 s","30 s","1 min"],&[2,5,10,30,60],5);
                                 self.switches(ui,"While idle",&[
@@ -173,6 +178,7 @@ impl App {
                             }));
                             ui.label(plain("Keep up to 20 text copies in memory. Copies can include passwords. Turning history off clears the list.", 13., TEXT_2));
                         }
+                        9=>self.search_settings(ui),
                         _ => {
                             self.online_settings(ui);
                             ui.label(plain("Enable a service from its feature page. Revoke access here to stop future requests.", 13., TEXT_2));
@@ -182,6 +188,128 @@ impl App {
             });
     }
 
+    fn search_settings(&mut self, ui: &mut Ui) {
+        let (modifier, key) = launcher::shortcut(&self.state);
+        let mut new_key = key;
+        let mut new_mod = modifier;
+        widgets::grouped(ui, |ui| {
+            widgets::row(ui, 46., |ui| {
+                ui.add_space(10.);
+                ui.label(plain("Search shortcut", 14., TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(10.);
+                    widgets::select(
+                        ui,
+                        "search-key",
+                        80.,
+                        &(key as char).to_string(),
+                        26,
+                        |ui| {
+                            for letter in b'A'..=b'Z' {
+                                if widgets::option(ui, &(letter as char).to_string(), letter == key)
+                                {
+                                    new_key = letter;
+                                    return true;
+                                }
+                            }
+                            false
+                        },
+                    );
+                    ui.label(plain("+", 14., TEXT_2));
+                    widgets::select(
+                        ui,
+                        "search-mod",
+                        146.,
+                        launcher::MODS[modifier].0,
+                        launcher::MODS.len(),
+                        |ui| {
+                            for (i, (label, _)) in launcher::MODS.iter().enumerate() {
+                                if widgets::option(ui, label, modifier == i) {
+                                    new_mod = i;
+                                    return true;
+                                }
+                            }
+                            false
+                        },
+                    );
+                });
+            })
+        });
+        if (modifier, key) != (new_mod, new_key) {
+            self.state["searchMod"] = json!(new_mod);
+            self.state["searchKey"] = json!(new_key);
+            self.search_key_ok = launcher::register(self.h, &self.state);
+            if !self.search_key_ok {
+                self.state["searchMod"] = json!(modifier);
+                self.state["searchKey"] = json!(key);
+                self.search_key_ok = launcher::register(self.h, &self.state);
+                self.notice = "That shortcut is already in use. Choose another combination.".into();
+            }
+        }
+        if !self.search_key_ok {
+            theme::notice_plain(
+                ui,
+                "Search shortcut unavailable. Choose another combination.",
+            );
+        }
+        self.choice(
+            ui,
+            "searchLimit",
+            "Maximum results",
+            &["3", "5", "7", "10"],
+            &[3, 5, 7, 10],
+            5,
+        );
+        self.switches(
+            ui,
+            "Search in",
+            &[
+                ("searchApps", "Applications"),
+                ("searchFiles", "Files"),
+                ("searchFolders", "Folders"),
+                ("searchSettings", "Windows Settings"),
+            ],
+        );
+        if self.state["searchFiles"] != false || self.state["searchFolders"] != false {
+            ui.label(plain("Search names in Desktop, Documents, Downloads, Pictures, Music and Videos. The index clears when Search closes.",13.,TEXT_2));
+            if self.state["searchFolders"] != false {
+                ui.label(plain(
+                    "Type folder: followed by a name to find folders only.",
+                    13.,
+                    TEXT_2,
+                ));
+            }
+            if let Some(folder) = self.state["searchFolder"].as_str() {
+                ui.add(Label::new(plain(folder, 13., TEXT)).truncate())
+                    .on_hover_text(folder);
+            }
+            ui.horizontal(|ui| {
+                if widgets::fired(&widgets::button(
+                    ui,
+                    if self.state["searchFolder"].is_string() {
+                        "Change folder"
+                    } else {
+                        "Add folder"
+                    },
+                    Kind::Secondary,
+                )) {
+                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                        self.state["searchFolder"] = json!(path);
+                    }
+                }
+                if self.state["searchFolder"].is_string()
+                    && widgets::fired(&widgets::button(ui, "Remove folder", Kind::Plain))
+                {
+                    self.state["searchFolder"] = Value::Null;
+                }
+            });
+        }
+        ui.label(plain(
+            "Middle-click an app to pin or unpin it. Right-click a result for more actions.",
+            13.,
+            TEXT_2,
+        ));
+    }
     fn choice(
         &mut self,
         ui: &mut Ui,

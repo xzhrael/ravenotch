@@ -2,7 +2,6 @@ use egui::{pos2, Color32, Painter, Pos2, Shape, Stroke};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
-    Ellipsis,
     ChevronLeft,
     ChevronRight,
     ChevronUp,
@@ -82,11 +81,6 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
     let stroke = s(0.105);
     let thin = s(0.085);
     match icon {
-        Icon::Ellipsis => {
-            for x in [-0.34, 0., 0.34] {
-                p.circle_filled(at(x, 0.), s(0.088), color);
-            }
-        }
         Icon::ChevronLeft => poly(&[at(0.15, -0.3), at(-0.15, 0.), at(0.15, 0.3)], stroke),
         Icon::ChevronRight => poly(&[at(-0.15, -0.3), at(0.15, 0.), at(-0.15, 0.3)], stroke),
         Icon::ChevronUp => poly(&[at(-0.3, 0.15), at(0., -0.15), at(0.3, 0.15)], stroke),

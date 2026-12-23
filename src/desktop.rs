@@ -21,7 +21,8 @@ impl From<access::Event> for Wake {
     }
 }
 struct Desktop {
-    settings: Option<SettingsWindow>,
+    search: Option<AuxWindow>,
+    settings: Option<AuxWindow>,
     proxy: EventLoopProxy<Wake>,
     view: Option<View>,
     deadline: Option<Instant>,
@@ -30,7 +31,9 @@ struct Desktop {
     fullscreen_at: Instant,
     date: NaiveDate,
 }
-struct SettingsWindow {
+struct AuxWindow {
+    search: Option<launcher::Search>,
+    surface: Option<surface::Surface>,
     window: Window,
     ctx: Context,
     state: egui_winit::State,
@@ -41,24 +44,46 @@ struct SettingsWindow {
     last: Instant,
 }
 
-impl SettingsWindow {
-    fn new(el: &ActiveEventLoop, proxy: EventLoopProxy<Wake>, motion: bool) -> Option<Self> {
+impl AuxWindow {
+    fn new(
+        el: &ActiveEventLoop,
+        proxy: EventLoopProxy<Wake>,
+        app: &App,
+        launcher: bool,
+    ) -> Option<Self> {
         use egui_winit::winit::{dpi::LogicalSize, window::Theme};
-        let window = el
-            .create_window(
-                Window::default_attributes()
-                    .with_title("Ravenotch Settings")
-                    .with_theme(Some(Theme::Dark))
-                    .with_inner_size(LogicalSize::new(888., 600.))
-                    .with_min_inner_size(LogicalSize::new(808., 440.))
-                    .with_visible(false),
-            )
-            .ok()?;
         let ctx = Context::default();
+        let search = launcher.then(|| launcher::Search::new(ctx.clone(), &app.state));
+        let attrs = if let Some(search) = &search {
+            Window::default_attributes()
+                .with_title("Ravenotch Search")
+                .with_no_redirection_bitmap(true)
+                .with_inner_size(LogicalSize::new(launcher::WIDTH, search.height()))
+                .with_decorations(false)
+                .with_skip_taskbar(true)
+                .with_window_level(WindowLevel::AlwaysOnTop)
+        } else {
+            Window::default_attributes()
+                .with_title("Ravenotch Settings")
+                .with_theme(Some(Theme::Dark))
+                .with_inner_size(LogicalSize::new(888., 600.))
+                .with_min_inner_size(LogicalSize::new(808., 440.))
+        };
+        let window = el.create_window(attrs.with_visible(false)).ok()?;
         if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
             native::set_icon(handle.hwnd.get() as native::Handle);
+            if let Some(search) = &search {
+                native::prepare_search(handle.hwnd.get() as native::Handle);
+                let mut r = app.display().rect;
+                let scale = window.scale_factor() as f32;
+                let width = ((launcher::WIDTH * scale).round() as i32).min(r.right - r.left);
+                let height = ((search.height() * scale).round() as i32).min(r.bottom - r.top);
+                r.top = ((r.top + r.bottom - height) / 2 - (2. * app.centimeter).round() as i32)
+                    .max(r.top);
+                native::place(handle.hwnd.get() as native::Handle, r, width, height);
+            }
         }
-        theme::install(&ctx, motion);
+        theme::install(&ctx, app.motion);
         let mut state = egui_winit::State::new(
             ctx.clone(),
             ViewportId::ROOT,
@@ -75,6 +100,8 @@ impl SettingsWindow {
             }
         });
         Some(Self {
+            search,
+            surface: None,
             window,
             ctx,
             state,
@@ -86,17 +113,52 @@ impl SettingsWindow {
         })
     }
 
+    fn show_search(&self) {
+        if let Ok(RawWindowHandle::Win32(handle)) = self.window.window_handle().map(|h| h.as_raw())
+        {
+            native::show_search(handle.hwnd.get() as native::Handle);
+            self.window.request_redraw();
+        }
+    }
     fn draw(&mut self, v: &mut View) -> bool {
         self.deadline = None;
         let size = self.window.inner_size();
         let (w, h) = (size.width as usize, size.height as usize);
         if w == 0 || h == 0 {
-            return true;
+            return self.search.is_none();
         }
         self.last = Instant::now();
         let raw = self.state.take_egui_input(&self.window);
+        let Ok(RawWindowHandle::Win32(handle)) = self.window.window_handle().map(|h| h.as_raw())
+        else {
+            return false;
+        };
+        let hwnd = handle.hwnd.get() as native::Handle;
+        if let Some(search) = self.search.as_mut().filter(|s| s.closing) {
+            let (progress, moving) = search.visibility.sample(self.last, true, v.app.motion);
+            if !moving || self.pixels.len() != w * h {
+                return false;
+            }
+            self.deadline = Some(self.last + Duration::from_millis(8));
+            return self.surface.as_mut().is_some_and(|s| {
+                s.size == (w, h)
+                    && s.search(
+                        hwnd,
+                        &self.pixels,
+                        self.ctx.pixels_per_point(),
+                        search.bounds,
+                        progress,
+                    )
+            });
+        }
         let mut close = false;
         let output = self.ctx.run(raw, |ctx| {
+            if let Some(search) = &mut self.search {
+                if !search.closing && !search.draw(ctx, hwnd, &mut v.app.state) {
+                    search.closing = true;
+                }
+                return;
+            }
             close = ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open(ctx);
             v.app.settings_window(ctx, &v.ctx, &mut self.section);
         });
@@ -111,9 +173,33 @@ impl SettingsWindow {
             &output.textures_delta,
             output.pixels_per_point,
         );
-        if let Ok(RawWindowHandle::Win32(handle)) = self.window.window_handle().map(|h| h.as_raw())
-        {
-            surface::present_settings(handle.hwnd.get() as native::Handle, &self.pixels, w, h);
+        if let Some(search) = &mut self.search {
+            let (progress, moving) =
+                search
+                    .visibility
+                    .sample(self.last, search.closing, v.app.motion);
+            if moving {
+                self.deadline = Some(self.last + Duration::from_millis(8));
+            }
+            if search.closing && !moving {
+                return false;
+            }
+            if self.surface.as_ref().map(|s| s.size) != Some((w, h)) {
+                self.surface = surface::Surface::new(w, h);
+            }
+            if !self.surface.as_mut().is_some_and(|s| {
+                s.search(
+                    hwnd,
+                    &self.pixels,
+                    output.pixels_per_point,
+                    search.bounds,
+                    progress,
+                )
+            }) {
+                return false;
+            }
+        } else {
+            surface::present_settings(hwnd, &self.pixels, w, h);
         }
         if v.app.state != v.app.last {
             if v.app.open && !v.app.pages().contains(&v.app.page) {
@@ -136,6 +222,7 @@ struct View {
     pixels: Vec<[u8; 4]>,
     surface: Option<surface::Surface>,
     outgoing: Option<(Instant, Vec<[u8; 4]>, f32, f32)>,
+    closing_preview: Option<(usize, Vec<[u8; 4]>)>,
     idle_since: Option<Instant>,
     trimmed: bool,
     last: Instant,
@@ -147,12 +234,12 @@ impl View {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let expanded = |app: &App| app.open || app.notifications.height().is_some();
-        let old = (expanded(&self.app), self.app.page, self.app.picker);
+        let old = (self.app.open, self.app.page);
+        let old_preview = self.app.notifications.height();
         let old_opacity = self.app.opacity;
         let raw = self.state.take_egui_input(&self.window);
         let output = self.ctx.run(raw, |ctx| self.app.update(ctx));
-        if self.app.open || self.app.opacity > 0. {
+        if self.app.open || self.app.opacity > 0. || self.app.island[3] > 0. {
             self.idle_since = None;
             self.trimmed = false;
         } else {
@@ -169,17 +256,31 @@ impl View {
         }
         let prim = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let (w, h) = (size.width as usize, size.height as usize);
-        if self.app.reveal == 0. || (!old.0 && expanded(&self.app)) {
+        if self.app.reveal == 0. || (!old.0 && self.app.open) {
             self.outgoing = None;
         } else if self.app.motion
             && old.0
             && self.pixels.len() == w * h
-            && old != (expanded(&self.app), self.app.page, self.app.picker)
+            && old != (self.app.open, self.app.page)
         {
             let direction = if self.app.open { self.app.dir } else { 0. };
             self.outgoing = Some((self.last, self.pixels.clone(), direction, old_opacity));
         }
-        let rows = if !expanded(&self.app) && self.outgoing.is_none() {
+        let progress = self.app.island[3];
+        if progress <= 0.28
+            || self.app.notifications.height().is_some()
+            || self.app.fullscreen
+            || self.app.state["showDetails"] == false
+            || self.app.state["showBanners"] == false
+            || self.app.state["notifications"] != true
+        {
+            self.closing_preview = None;
+        } else if let Some(height) = old_preview.filter(|_| self.pixels.len() == w * h) {
+            let start = (((COMPACT_HEIGHT + 8.) * output.pixels_per_point).round() as usize).min(h);
+            let end = (start + (height.min(75.) * output.pixels_per_point) as usize).min(h);
+            self.closing_preview = Some((w, self.pixels[start * w..end * w].to_vec()));
+        }
+        let rows = if !self.app.open && self.outgoing.is_none() && progress <= 0. {
             (self.app.shape.y.ceil() as usize).clamp(1, h)
         } else {
             h
@@ -193,6 +294,18 @@ impl View {
             &output.textures_delta,
             output.pixels_per_point,
         );
+        if let Some((width, pixels)) = &self.closing_preview {
+            if *width == w {
+                let top = ((COMPACT_HEIGHT + self.app.island[2]) * output.pixels_per_point).round()
+                    as usize;
+                let opacity = ((progress - 0.28) / 0.72).clamp(0., 1.);
+                for (dst, src) in self.pixels[top.min(rows) * w..].iter_mut().zip(pixels) {
+                    for c in 0..3 {
+                        dst[c] = (src[c] as f32 * opacity) as u8;
+                    }
+                }
+            }
+        }
         if let Some((start, previous, direction, initial)) = &self.outgoing {
             let t = if *direction == 0. {
                 1. - (self.app.opacity / initial.max(0.001)).clamp(0., 1.)
@@ -294,6 +407,7 @@ impl ApplicationHandler<Wake> for Desktop {
             pixels: vec![],
             surface: None,
             outgoing: None,
+            closing_preview: None,
             idle_since: None,
             trimmed: false,
             last: Instant::now(),
@@ -307,7 +421,12 @@ impl ApplicationHandler<Wake> for Desktop {
         let Some(v) = &mut self.view else { return };
         let deadline = match e {
             Wake::SettingsFrame(id, at) => {
-                if let Some(s) = self.settings.as_mut().filter(|s| s.window.id() == id) {
+                if let Some(s) = self
+                    .settings
+                    .iter_mut()
+                    .chain(self.search.iter_mut())
+                    .find(|s| s.window.id() == id)
+                {
                     let at = at.max(s.last + v.app.frame_time);
                     s.deadline = Some(s.deadline.map_or(at, |old| old.min(at)));
                 }
@@ -319,8 +438,9 @@ impl ApplicationHandler<Wake> for Desktop {
                     (&v.ctx, &mut v.state)
                 } else if let Some(s) = self
                     .settings
-                    .as_mut()
-                    .filter(|s| s.window.id() == e.window_id)
+                    .iter_mut()
+                    .chain(self.search.iter_mut())
+                    .find(|s| s.window.id() == e.window_id)
                 {
                     s.window.request_redraw();
                     (&s.ctx, &mut s.state)
@@ -339,13 +459,24 @@ impl ApplicationHandler<Wake> for Desktop {
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
         let Some(v) = &mut self.view else { return };
-        if let Some(s) = self.settings.as_mut().filter(|s| s.window.id() == id) {
+        let aux = if self.search.as_ref().is_some_and(|s| s.window.id() == id) {
+            &mut self.search
+        } else {
+            &mut self.settings
+        };
+        if let Some(s) = aux.as_mut().filter(|s| s.window.id() == id) {
             let response = s.state.on_window_event(&s.window, &e);
             match e {
-                WindowEvent::CloseRequested => self.settings = None,
+                WindowEvent::CloseRequested => *aux = None,
+                WindowEvent::Focused(false) if s.search.is_some() => {
+                    if let Some(search) = &mut s.search {
+                        search.closing = true;
+                    }
+                    s.window.request_redraw();
+                }
                 WindowEvent::RedrawRequested => {
                     if !s.draw(v) {
-                        self.settings = None;
+                        *aux = None;
                     }
                 }
                 _ if response.repaint => s.window.request_redraw(),
@@ -367,6 +498,25 @@ impl ApplicationHandler<Wake> for Desktop {
                 let error = v.app.notifications.error;
                 let layout = v.app.layout;
                 v.draw(el);
+                if std::mem::take(&mut v.app.search_requested) {
+                    if let Some(s) = &mut self.search {
+                        if let Some(search) = &mut s.search {
+                            search.closing = !search.closing;
+                            if !search.closing {
+                                s.show_search();
+                            }
+                            s.window.request_redraw();
+                        }
+                    } else {
+                        self.search = AuxWindow::new(el, self.proxy.clone(), &v.app, true)
+                            .and_then(|mut s| s.draw(v).then_some(s));
+                        if let Some(s) = &self.search {
+                            s.show_search();
+                        } else {
+                            v.app.notice = "Could not open Search.".into();
+                        }
+                    }
+                }
                 if error != v.app.notifications.error || layout != v.app.layout {
                     if let Some(s) = &self.settings {
                         s.window.request_redraw();
@@ -374,7 +524,7 @@ impl ApplicationHandler<Wake> for Desktop {
                 }
                 if std::mem::take(&mut v.app.request_settings) {
                     if self.settings.is_none() {
-                        self.settings = SettingsWindow::new(el, self.proxy.clone(), v.app.motion);
+                        self.settings = AuxWindow::new(el, self.proxy.clone(), &v.app, false);
                     }
                     if let Some(s) = &self.settings {
                         s.window.set_minimized(false);
@@ -414,9 +564,15 @@ impl ApplicationHandler<Wake> for Desktop {
             self.check_at = now + Duration::from_secs(2);
             let date = Local::now().date_naive();
             if let Some(v) = &mut self.view {
-                let app = &v.app;
+                let app = &mut v.app;
+                if app.state["hideTaskbar"] == true && !app.taskbar.sync(true) {
+                    app.state["hideTaskbar"] = json!(false);
+                    app.notice = "Could not keep the Windows taskbar hidden safely.".into();
+                    v.window.request_redraw();
+                }
                 if app.state["memorySaver"] != false
                     && self.settings.is_none()
+                    && self.search.is_none()
                     && v.outgoing.is_none()
                     && v.idle_since
                         .is_some_and(|t| t.elapsed() >= Duration::from_secs(8))
@@ -441,7 +597,7 @@ impl ApplicationHandler<Wake> for Desktop {
             self.date = date;
         }
         let mut check_at = self.check_at.min(self.visibility_at);
-        if let Some(s) = &mut self.settings {
+        for s in self.settings.iter_mut().chain(self.search.iter_mut()) {
             if let Some(at) = s.deadline {
                 if at <= Instant::now() {
                     s.deadline = None;
@@ -469,6 +625,7 @@ impl ApplicationHandler<Wake> for Desktop {
 pub fn run() {
     let el = EventLoop::<Wake>::with_user_event().build().unwrap();
     let mut desktop = Desktop {
+        search: None,
         settings: None,
         proxy: el.create_proxy(),
         deadline: None,

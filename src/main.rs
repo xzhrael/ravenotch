@@ -14,6 +14,7 @@ use std::{
 mod agenda;
 mod devices;
 mod home;
+mod launcher;
 mod media;
 mod native;
 mod notifications;
@@ -24,7 +25,9 @@ mod shelf;
 mod spring;
 mod strip;
 mod surface;
+mod taskbar;
 mod theme;
+mod tray;
 mod widgets;
 use crate::theme::*;
 use crate::widgets::Kind;
@@ -34,7 +37,8 @@ const PANEL_WIDTH: f32 = 612.;
 const PANEL_HEIGHT: f32 = 464.;
 const ISLAND_PADDING: f32 = 11.;
 const HOME: usize = 11;
-const NAMES: [&str; 12] = [
+const TASKBAR: usize = 12;
+const NAMES: [&str; 13] = [
     "Calendar",
     "Control Center",
     "Media",
@@ -47,6 +51,7 @@ const NAMES: [&str; 12] = [
     "System Monitor",
     "Settings",
     "Home",
+    "Taskbar",
 ];
 fn now() -> i64 {
     Local::now().timestamp()
@@ -60,24 +65,30 @@ fn file() -> PathBuf {
         .join("state.json")
 }
 fn defaults() -> Value {
-    json!({"items":[],"durations":[25,5,15],"rounds":4,"pages":[11,0,1,2,3,4,5,6,7,8,9,10],"hidden":[],"key":32,"phase":0,"remaining":1500,"end":0,"completed":0})
+    json!({"items":[],"durations":[25,5,15],"rounds":4,"pages":[11,0,1,2,3,4,5,6,7,8,9,10,12],"hidden":[],"key":32,"phase":0,"remaining":1500,"end":0,"completed":0,"searchFolders":true})
 }
 fn load(data: &[u8]) -> Option<Value> {
     let Value::Object(map) = serde_json::from_slice(data).ok()? else {
         return None;
     };
     let mut s = defaults();
+    if !map.contains_key("searchFolders") && map.get("searchFiles") == Some(&Value::Bool(false)) {
+        s["searchFolders"] = json!(false);
+    }
     s.as_object_mut()?.extend(map);
     let pages = s["pages"].as_array_mut()?;
     if pages.len() == HOME && !pages.contains(&json!(HOME)) {
         pages.insert(0, json!(HOME));
+    }
+    if pages.len() == TASKBAR && !pages.contains(&json!(TASKBAR)) {
+        pages.push(json!(TASKBAR));
     }
     if pages.len() != NAMES.len() || !(0..NAMES.len()).all(|i| pages.contains(&json!(i))) {
         return None;
     }
     s["hidden"]
         .as_array_mut()?
-        .retain(|v| v.as_u64().is_some_and(|n| n < 10));
+        .retain(|v| v.as_u64().is_some_and(|n| n < 10 || n == TASKBAR as u64));
     if !s["items"].as_array()?.iter().all(Value::is_object) {
         return None;
     }
@@ -98,6 +109,7 @@ fn load(data: &[u8]) -> Option<Value> {
     Some(s)
 }
 enum Event {
+    Search,
     PointerUp(Pos2),
     Toggle,
     Open,
@@ -114,6 +126,11 @@ enum Event {
     Stored(Result<PathBuf, String>),
 }
 struct App {
+    search_requested: bool,
+    search_key_ok: bool,
+    taskbar: taskbar::Taskbar,
+    bubble: spring::Panel,
+    island: [f32; 4],
     notifications: notifications::Inbox,
     h: native::Handle,
     tx: Sender<Event>,
@@ -134,6 +151,7 @@ struct App {
     open: bool,
     focused: bool,
     picker: bool,
+    tray: tray::Dropdown,
     ordering: bool,
     confirm_clear: bool,
     page: usize,
@@ -208,6 +226,11 @@ impl App {
         let page = HOME;
         let show_lyrics = state["autoLyrics"] == true;
         Self {
+            search_requested: false,
+            search_key_ok: launcher::register(h, &state),
+            taskbar: Default::default(),
+            bubble: Default::default(),
+            island: [0.; 4],
             notifications: Default::default(),
             h,
             state: state.clone(),
@@ -228,6 +251,7 @@ impl App {
             open: false,
             focused: false,
             picker: false,
+            tray: Default::default(),
             ordering: false,
             confirm_clear: false,
             page,
@@ -258,7 +282,7 @@ impl App {
             last_pos: Instant::now(),
             key_ok,
             heights: [
-                291., 207., 172., 236., 294., 216., 218., 218., 283., 338., 451., 223.,
+                291., 207., 172., 236., 294., 216., 218., 218., 283., 338., 451., 223., 260.,
             ],
             radios: Default::default(),
             refresh_controls: true,
@@ -314,7 +338,9 @@ impl App {
             .filter(|&n| {
                 n < NAMES.len()
                     && n != 10
-                    && (n == HOME || !self.state["hidden"].as_array().unwrap().contains(&json!(n)))
+                    && (n == HOME
+                        || (n == TASKBAR && self.state["hideTaskbar"] == true)
+                        || !self.state["hidden"].as_array().unwrap().contains(&json!(n)))
             })
             .collect()
     }
@@ -355,6 +381,7 @@ impl App {
     fn events(&mut self, ctx: &Context) {
         while let Ok(evt) = self.rx.try_recv() {
             match evt {
+                Event::Search => self.search_requested = true,
                 Event::Toggle => self.set_open(ctx, !self.open),
                 Event::PointerUp(p) => self.notifications.pointer_up(p / ctx.pixels_per_point()),
                 Event::Open => self.set_open(ctx, true),
@@ -423,6 +450,7 @@ impl App {
             7 => self.translate(ui),
             8 => self.weather(ui),
             9 => self.stats(ui),
+            TASKBAR => self.taskbar.show(ui, self.h),
             HOME => self.home(ui),
             _ => unreachable!(),
         }
@@ -441,10 +469,6 @@ impl App {
         if !self.key_ok {
             theme::notice_plain(ui, "Shortcut unavailable. Choose another key in Settings.");
             ui.add_space(8.);
-        }
-        if self.picker {
-            self.picker_ui(ui);
-            return;
         }
         self.group_navigation(ui);
         let slide =
@@ -480,6 +504,10 @@ impl App {
 
     fn update(&mut self, ctx: &Context) {
         self.events(ctx);
+        if !self.taskbar.sync(self.state["hideTaskbar"] == true) {
+            self.state["hideTaskbar"] = json!(false);
+            self.notice = "Could not hide the Windows taskbar safely.".into();
+        }
         self.auto_lyrics(ctx);
         let motion = self.motion_enabled();
         if motion != self.motion {
@@ -582,13 +610,13 @@ impl App {
         }
         self.hidden = self.should_hide(scale);
         self.tick(ctx);
-        if self.page != 9 || !self.open || self.picker {
+        if self.page != 9 || !self.open {
             self.monitor = None
         }
-        if self.page != 1 || !self.open || self.picker {
+        if self.page != 1 || !self.open {
             self.refresh_controls = true;
         }
-        if self.page != 7 || !self.open || self.picker {
+        if self.page != 7 || !self.open {
             self.web.pending = None;
         }
         let size = vec2(w as f32, h as f32) / scale;
@@ -596,7 +624,7 @@ impl App {
         let timer = self.compact_timer();
         let target = if self.open {
             if self.picker {
-                88. + 40. * self.groups().len().div_ceil(2) as f32
+                self.heights[self.page].max(185.)
             } else {
                 self.heights[self.page]
             }
@@ -637,9 +665,24 @@ impl App {
             self.persist();
             return;
         }
-        let targets = if let Some(height) = banner {
-            [440_f32.min(size.x), height.min(size.y), 26., 1.]
-        } else if self.open {
+        let (mut island, separating) = self.bubble.sample(
+            Instant::now(),
+            if let Some(height) = banner {
+                [440_f32.min(size.x), height, 8., 1.]
+            } else {
+                [compact.min(200.), 0., 0., 0.]
+            },
+            banner.is_some(),
+            self.motion && !fullscreen && !self.open,
+        );
+        let progress = island[3].clamp(0., 1.);
+        // Stretch the neck mid-flight, then let the detached island settle back.
+        island[2] += 22. * progress * (1. - progress);
+        self.island = island;
+        if separating {
+            ctx.request_repaint();
+        }
+        let targets = if self.open {
             [
                 size.x,
                 target.min(size.y),
@@ -653,12 +696,9 @@ impl App {
         } else {
             [compact.min(size.x), COMPACT_HEIGHT, 20., 0.]
         };
-        let ([width, height, radius, opacity], moving) = self.panel.sample(
-            Instant::now(),
-            targets,
-            self.open || banner.is_some(),
-            self.motion,
-        );
+        let ([width, height, radius, opacity], moving) =
+            self.panel
+                .sample(Instant::now(), targets, self.open, self.motion);
         if moving {
             ctx.request_repaint();
         }
@@ -679,9 +719,16 @@ impl App {
         CentralPanel::default()
             .frame(Frame::NONE.fill(theme::BG))
             .show(ctx, |ui| {
-                if banner.is_some() && t > 0.28 {
-                    self.notifications.show(ui, size.x, height, t);
-                } else if self.open && t > 0.28 {
+                if banner.is_some() && island[3] > 0.28 {
+                    let top = COMPACT_HEIGHT + island[2];
+                    let mut preview = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(Rect::from_min_size(pos2(0., top), vec2(size.x, island[1]))),
+                    );
+                    self.notifications
+                        .show(&mut preview, size.x, island[1], island[3]);
+                }
+                if self.open && t > 0.28 {
                     let inner = Rect::from_min_max(
                         pos2(
                             25.,
@@ -693,7 +740,7 @@ impl App {
                     content.set_clip_rect(inner);
                     content.set_opacity(((t - 0.28) / 0.72).clamp(0., 1.));
                     self.body(&mut content);
-                } else if self.open || banner.is_some() {
+                } else if self.open {
                     ui.multiply_opacity((1. - t / 0.28).max(0.));
                     self.compact_ui(ui, rect);
                 } else if self.hidden {
@@ -728,6 +775,10 @@ impl App {
     }
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--restore-taskbar")) {
+        taskbar::guard();
+        return;
+    }
     if native::first_instance() {
         desktop::run();
     }
@@ -742,6 +793,14 @@ fn settings_validation() {
     assert!(load(br#"{"durations":[0,0,0]}"#).is_none());
 }
 #[test]
+fn folder_search_preserves_previous_opt_out() {
+    let legacy = load(br#"{"searchFiles":false}"#).unwrap();
+    assert_eq!(legacy["searchFolders"], false);
+    let separate = load(br#"{"searchFiles":false,"searchFolders":true}"#).unwrap();
+    assert_eq!(separate["searchFolders"], true);
+    assert_eq!(separate["searchFiles"], false);
+}
+#[test]
 fn legacy_order() {
     let mut state = defaults();
     state["pages"] = json!([3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10]);
@@ -749,7 +808,7 @@ fn legacy_order() {
     let updated = load(state.to_string().as_bytes()).unwrap();
     assert_eq!(
         updated["pages"],
-        json!([11, 3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10])
+        json!([11, 3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 12])
     );
     assert_eq!(updated["hidden"], json!([5]));
 }

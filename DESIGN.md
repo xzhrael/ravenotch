@@ -18,6 +18,12 @@ The resting height stays at 34 logical pixels across all activities. Attached mo
 
 The navigation row keeps seven destinations visible. Planner, System and Library use an underlined second row to switch between related features without leaving their group. The gear and tray open one independent Settings window. Its sidebar separates app-wide preferences from feature controls and data permissions. Appearance and Compact view show the idle panel so users can check their changes during playback.
 
+Search sits about two centimeters above the selected monitor's midpoint, leaving space for results below the query. The larger Inter input leads the eye. A fine rim separates the charcoal surface from dark windows. App icons help distinguish similar names, while a single blue highlight follows the result Enter will open. The reveal spring retains velocity when the shortcut reverses direction. Reduced motion skips the transition.
+
+Media gives 35 percent of the available width to playback and 65 percent to lyrics. System > Taskbar uses one horizontal row of window icons with a shared caption for the hovered or focused window. The chevron next to Settings opens a compact tray grid over the current page so users keep their place.
+
+Notification previews use a second spring below the compact panel. A narrowing black connection stretches between the two surfaces, then clears to leave an eight-point transparent gap. The top panel keeps its normal size and content. Reduced motion skips the separation.
+
 ## Acceptance criteria
 
 1. Calendar: local monthly agenda, events and dated tasks.

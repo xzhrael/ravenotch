@@ -39,6 +39,25 @@ pub struct Surface {
     bits: *mut Pixel,
 }
 impl Surface {
+    pub fn icon(icon: HICON) -> Option<ColorImage> {
+        let buf = Self::new(40, 40)?;
+        unsafe {
+            let pixels = std::slice::from_raw_parts_mut(buf.bits, 1600);
+            pixels.fill([0; 4]);
+            if DrawIconEx(buf.dc, 0, 0, icon, 40, 40, 0, null_mut(), DI_NORMAL) == 0 {
+                return None;
+            }
+            GdiFlush();
+            let opaque = pixels.iter().all(|v| v[3] == 0);
+            let data: Vec<u8> = pixels
+                .iter()
+                .flat_map(|&[b, g, r, a]| {
+                    [r, g, b, if opaque && (r | g | b) != 0 { 255 } else { a }]
+                })
+                .collect();
+            Some(ColorImage::from_rgba_premultiplied([40, 40], &data))
+        }
+    }
     pub fn new(w: usize, h: usize) -> Option<Self> {
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
@@ -77,9 +96,31 @@ impl Surface {
         let (w, h) = self.size;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
         composite(dst, src, w, app.shape, scale, app.radius, app.floating);
+        let [width, height, gap, progress] = app.island;
+        if height > 0. && progress > 0. && app.shape.y > 0. {
+            let start = app.shape.y.ceil() as usize;
+            let top = ((COMPACT_HEIGHT + gap) * scale).round() as usize;
+            let top = top.max(start);
+            if top < h && src.len() >= w * h {
+                composite(
+                    &mut dst[top * w..],
+                    &src[top * w..],
+                    w,
+                    vec2(width, height) * scale,
+                    scale,
+                    26.,
+                    true,
+                );
+                bridge(dst, w, start, top, scale, progress);
+            }
+        }
         if app.reveal < 1. && app.shape.y > 0. {
             let shift = (1. - app.reveal) * 12. * scale;
-            let rows = (app.shape.y.ceil() as usize).min(h);
+            let rows = if height > 0. {
+                h
+            } else {
+                (app.shape.y.ceil() as usize).min(h)
+            };
             let offset = shift.floor() as usize * w;
             let fraction = (shift.fract() * 256.) as u32;
             for i in 0..rows * w {
@@ -90,10 +131,42 @@ impl Surface {
                 });
             }
         }
+        self.upload(hwnd, app.reveal)
+    }
+    pub fn search(
+        &mut self,
+        hwnd: HWND,
+        src: &[Pixel],
+        scale: f32,
+        (top, height): (f32, f32),
+        progress: f32,
+    ) -> bool {
+        let (w, h) = self.size;
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
+        let inset = 1. - progress;
+        let offset = (((top + height * 0.02 * inset) * scale).round() as usize).min(h) * w;
+        let source = ((top * scale).round() as usize).min(h) * w;
+        dst[..offset].fill([0; 4]);
+        composite(
+            &mut dst[offset..],
+            &src[source..],
+            w,
+            vec2(
+                w as f32 * (1. - 0.04 * inset) + 28. * scale,
+                height * scale * (1. - 0.04 * inset),
+            ),
+            scale,
+            launcher::RADIUS as f32,
+            true,
+        );
+        self.upload(hwnd, progress * 0.985)
+    }
+    fn upload(&self, hwnd: HWND, alpha: f32) -> bool {
+        let (w, h) = self.size;
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: (app.reveal * 255.).round() as u8,
+            SourceConstantAlpha: (alpha * 255.).round() as u8,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let size = SIZE {
@@ -126,6 +199,22 @@ impl Surface {
         }
     }
 }
+fn bridge(dst: &mut [Pixel], w: usize, start: usize, top: usize, scale: f32, progress: f32) {
+    let neck = (1. - progress / 0.82).clamp(0., 1.);
+    if neck == 0. {
+        return;
+    }
+    for y in start..top {
+        let t = 2. * (y as f32 + 0.5 - start as f32) / (top - start) as f32 - 1.;
+        let radius = ((52. * neck * neck + 16. * neck * t * t) * scale).min(w as f32 / 2.);
+        for x in 0..radius.ceil() as usize {
+            let alpha = ((radius - x as f32).clamp(0., 1.) * 255.) as u8;
+            for i in [w / 2 + x, w / 2 - 1 - x] {
+                dst[y * w + i] = [0, 0, 0, alpha];
+            }
+        }
+    }
+}
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
@@ -147,7 +236,7 @@ fn composite(
     let height = shape.y;
     let shoulder = (14. * scale).min(height * 0.43);
     let radius = (radius * scale).min(height - shoulder);
-    let left = ((width as f32 - shape.x) * 0.5).max(0.);
+    let left = ((width as f32 - shape.x) * 0.5).max(if floating { -shoulder } else { 0. });
     let inset = |y: f32| {
         if floating {
             let radius = radius.min(height * 0.5);
@@ -205,6 +294,17 @@ fn premultiply(pixel: &mut Pixel, coverage: f32) {
         *channel = (*channel as f32 * coverage).round() as u8;
     }
 }
+#[test]
+fn separation_clears_gap() {
+    let mut pixels = vec![[0; 4]; 200 * 10];
+    bridge(&mut pixels, 200, 0, 8, 1., 0.4);
+    assert_eq!(pixels[4 * 200 + 100][3], 255);
+    assert_eq!(pixels[4 * 200][3], 0);
+    pixels.fill([0; 4]);
+    bridge(&mut pixels, 200, 0, 8, 1., 1.);
+    assert!(pixels.iter().all(|p| p[3] == 0));
+}
+
 #[test]
 fn smooth_edges() {
     for floating in [false, true] {

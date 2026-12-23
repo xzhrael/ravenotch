@@ -4,7 +4,7 @@ use crate::icons::{self, Icon};
 pub fn group(page: usize) -> &'static str {
     match page {
         0 | 3 | 4 => "Planner",
-        1 | 9 => "System",
+        1 | 9 | TASKBAR => "System",
         5 | 6 => "Library",
         _ => NAMES[page],
     }
@@ -134,12 +134,27 @@ impl App {
                 ) {
                     self.open_settings(&ctx);
                 }
-                let btn =
-                    widgets::icon_button_state(ui, Icon::Ellipsis, "All Pages", 30., self.picker)
-                        .on_hover_text("All Pages");
+                let btn = widgets::icon_button_state(
+                    ui,
+                    if self.picker {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    "System tray",
+                    30.,
+                    self.picker,
+                )
+                .on_hover_text("System tray");
                 if widgets::fired(&btn) {
                     self.picker = !self.picker;
+                    if self.picker {
+                        self.tray.refresh(&ctx);
+                    }
                     ctx.request_repaint();
+                }
+                if self.tray.show(&ctx, &btn, &mut self.picker, self.h) {
+                    self.open_settings(&ctx);
                 }
                 for (icon, label, dir) in [
                     (Icon::ChevronRight, "Next page (Alt + Right)", 1),
@@ -153,100 +168,6 @@ impl App {
                 }
             });
         });
-    }
-
-    pub fn picker_ui(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        theme::large_title(ui, "All Pages");
-        let pages = self.groups();
-        let mut chosen = None;
-        ScrollArea::vertical()
-            .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .id_salt("picker-scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.columns(2, |columns| {
-                    for (idx, &n) in pages.iter().enumerate() {
-                        let ui = &mut columns[idx % 2];
-                        let selected = group(n) == group(self.page);
-                        let width = ui.available_width();
-                        let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.), Sense::click());
-                        let key = resp.has_focus()
-                            && ui.input(|i| i.key_pressed(Key::Space) || i.key_pressed(Key::Enter));
-                        let clicked = widgets::fired(&resp);
-                        if resp.clicked() && !key {
-                            resp.surrender_focus();
-                        }
-                        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-                        let p = ui.painter().clone();
-                        p.rect_filled(rect, if self.floating { 16 } else { 10 }, CARD);
-                        let hover = tween(&ctx, resp.id.with("hover"), resp.hovered(), 0.1);
-                        if hover > 0.01 {
-                            p.rect_filled(
-                                rect.shrink2(vec2(4., 1.)),
-                                CornerRadius::same(8),
-                                Color32::from_white_alpha((hover * 18.) as u8),
-                            );
-                        }
-                        if resp.has_focus() {
-                            p.rect_stroke(
-                                rect.shrink2(vec2(4., 1.)),
-                                CornerRadius::same(8),
-                                Stroke::new(2_f32, ACCENT),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        paint_tile(
-                            &p,
-                            Rect::from_center_size(
-                                pos2(rect.left() + 24., rect.center().y),
-                                Vec2::splat(25.),
-                            ),
-                            page_icon(n),
-                            page_color(n),
-                        );
-                        let color = if selected {
-                            TEXT
-                        } else {
-                            Color32::from_rgb(230, 230, 235)
-                        };
-                        let galley = ctx.fonts_mut(|f| {
-                            f.layout_no_wrap(
-                                group(n).to_owned(),
-                                if selected { semi(14.) } else { regular(14.) },
-                                color,
-                            )
-                        });
-                        p.galley(
-                            pos2(rect.left() + 46., rect.center().y - galley.size().y * 0.5),
-                            galley,
-                            color,
-                        );
-                        if selected {
-                            icons::draw(
-                                &p,
-                                Icon::Check,
-                                pos2(rect.right() - 20., rect.center().y),
-                                14.,
-                                ACCENT,
-                            );
-                        }
-                        let name = group(n).to_owned();
-                        resp.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::Button, true, selected, &name)
-                        });
-                        if clicked || key {
-                            chosen = Some(n);
-                        }
-                    }
-                });
-            });
-        if let Some(n) = chosen {
-            let current = pages.iter().position(|&p| group(p) == group(self.page));
-            let target = pages.iter().position(|&p| p == n);
-            let dir = if target > current { 1. } else { -1. };
-            self.go(&ctx, n, dir);
-        }
     }
 
     pub fn compact_ui(&self, ui: &Ui, r: Rect) {
