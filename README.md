@@ -57,6 +57,7 @@ The application icon is the original vector mark in `assets/icon.svg`, exported 
 | Open the tray menu | Right-click the Ravenotch icon in the notification area |
 | Add files to File Shelf | Drop files on the notch, or use Add files on File Shelf |
 | Open Settings | Select the gear on the panel or Settings in the tray menu |
+| Open the power menu | Select the power icon to the right of Settings. Choose Lock, Sign out, Restart or Shut down, then confirm. Press `Esc` to dismiss the menu. |
 
 Ordinary activation always opens Home. File Shelf stays open while you select files in Explorer. Drop files onto the panel to save local copies. Scroll panel content with the mouse wheel or touchpad. The tray Settings command opens Settings directly.
 

@@ -18,6 +18,7 @@ impl App {
             || self.open
             || self.notifications.height().is_some()
             || self.wallpaper.active
+            || self.power.active()
             || (self.state["keepPlaying"] == true && (self.compact_music() || self.compact_timer()))
             || native::hovering(
                 self.display().rect,

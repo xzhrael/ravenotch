@@ -24,7 +24,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_Graphics
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
-features = ["Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_Storage_Xps"]
+features = ["Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_Storage_FileSystem", "Win32_Storage_Xps"]
 
 [build-dependencies]
 winresource = "0.1.34"

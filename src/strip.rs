@@ -171,6 +171,15 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::fired(
+                    &widgets::icon_button(ui, Icon::Power, "Power menu", 30.)
+                        .on_hover_text("Power menu"),
+                ) {
+                    self.set_open(&ctx, false);
+                    self.power = power::Menu::Choose;
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    return;
+                }
+                if widgets::fired(
                     &widgets::icon_button(ui, Icon::Gear, "Settings", 30.)
                         .on_hover_text("Settings"),
                 ) {

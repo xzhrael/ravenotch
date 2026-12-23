@@ -22,6 +22,7 @@ mod native;
 mod notifications;
 mod online;
 mod pages;
+mod power;
 mod settings;
 mod shelf;
 mod spring;
@@ -132,6 +133,7 @@ enum Event {
 }
 struct App {
     wallpaper: wallpaper::Picker,
+    power: power::Menu,
     wallpaper_key_ok: bool,
     wallpaper_settings: bool,
     search_requested: bool,
@@ -239,6 +241,7 @@ impl App {
             wallpaper_key_ok: native::wallpaper_key(h),
             wallpaper_settings: false,
             wallpaper: Default::default(),
+            power: power::Menu::Closed,
             taskbar: Default::default(),
             bubble: Default::default(),
             island: [0.; 4],
@@ -337,6 +340,7 @@ impl App {
         }
     }
     fn set_open(&mut self, ctx: &Context, on: bool) {
+        self.power = power::Menu::Closed;
         self.wallpaper.open = false;
         self.notifications.dismiss(ctx);
         self.open = on;
@@ -420,6 +424,7 @@ impl App {
                     ctx.request_repaint();
                 }
                 Event::Search => {
+                    self.power = power::Menu::Closed;
                     self.wallpaper.open = false;
                     self.search_requested = true;
                 }
@@ -622,12 +627,18 @@ impl App {
             self.set_open(ctx, false);
         }
         self.wallpaper.update(ctx, fullscreen);
+        if self.power.active()
+            && (fullscreen || ctx.input(|i| !i.focused || i.key_pressed(Key::Escape)))
+        {
+            self.power = power::Menu::Closed;
+        }
         self.notifications.configure(&self.state);
         self.notifications.update(
             ctx,
             self.state["notifications"] == true,
             self.open
                 || self.wallpaper.active
+                || self.power.active()
                 || (self.notifications.height().is_none() && self.opacity > 0.1),
             fullscreen || (self.fullscreen && self.state["muteFullscreen"] != false),
         );
@@ -680,7 +691,14 @@ impl App {
         } else {
             idle
         };
-        let banner = if self.wallpaper.open {
+        let banner = if self.power.active() {
+            if self.opacity <= 0.01 || !self.motion {
+                Some(power::HEIGHT)
+            } else {
+                ctx.request_repaint();
+                None
+            }
+        } else if self.wallpaper.open {
             Some(wallpaper::HEIGHT)
         } else {
             self.notifications.height()
@@ -778,7 +796,9 @@ impl App {
                         UiBuilder::new()
                             .max_rect(Rect::from_min_size(pos2(0., top), vec2(size.x, island[1]))),
                     );
-                    if self.wallpaper.active {
+                    if self.power.active() {
+                        self.power.show(&mut preview, progress);
+                    } else if self.wallpaper.active {
                         if self.wallpaper.show(&mut preview, island[3]) {
                             self.wallpaper_settings = true;
                             self.open_settings(ctx);

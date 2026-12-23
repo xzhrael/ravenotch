@@ -18,6 +18,7 @@ pub enum Icon {
     Wifi,
     Bluetooth,
     Power,
+    SignOut,
     Gear,
     Music,
     Timer,
@@ -160,6 +161,19 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
             ],
             stroke,
         ),
+        Icon::SignOut => {
+            poly(
+                &[
+                    at(0., -0.39),
+                    at(-0.36, -0.39),
+                    at(-0.36, 0.39),
+                    at(0., 0.39),
+                ],
+                thin,
+            );
+            line(at(-0.1, 0.), at(0.41, 0.), stroke);
+            poly(&[at(0.22, -0.19), at(0.41, 0.), at(0.22, 0.19)], stroke);
+        }
         Icon::Power => {
             arc(0., 0.04, 0.32, 0.32, -0.96, 4.1, stroke);
             line(at(0., -0.42), at(0., -0.04), stroke);
