@@ -17,6 +17,7 @@ impl App {
             || self.dragging_files
             || self.open
             || self.notifications.height().is_some()
+            || self.wallpaper.active
             || (self.state["keepPlaying"] == true && (self.compact_music() || self.compact_timer()))
             || native::hovering(
                 self.display().rect,
@@ -54,17 +55,78 @@ impl App {
                 }
             });
         });
-        ui.add_space(14.);
+        self.material_controls(ui, "Notch and floating island", false);
+        self.material_controls(ui, "Search bar", true);
+        ui.add_space(6.);
         self.switches(ui, "Behavior", &[("animations", "Animation effects")]);
-        if crate::pages::link_row(ui, Icon::Monitor, INDIGO, "Windows visual effects") {
+        if crate::pages::link_row(ui, Icon::Monitor, TRACK, "Windows visual effects") {
             native::launch("ms-settings:easeofaccess-visualeffects");
         }
+    }
+    fn material_controls(&mut self, ui: &mut Ui, label: &str, search: bool) {
+        let (amount, blur) = if search {
+            ("searchTransparency", "searchBlur")
+        } else {
+            ("notchTransparency", "notchBlur")
+        };
+        let mut value = backdrop::Material::read(&self.state, search).transparency as f32;
+        let mut on = self.state[blur] == true;
+        section_label(ui, label);
+        widgets::grouped(ui, |ui| {
+            widgets::row(ui, 40., |ui| {
+                ui.add_space(10.);
+                ui.label(plain("Transparency", 13., TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(8.);
+                    let (r, _) = ui.allocate_exact_size(vec2(40., 24.), Sense::hover());
+                    let slider =
+                        widgets::slider_tinted(ui, &mut value, 0., backdrop::MAX, 210., TEXT_2);
+                    slider.widget_info(|| {
+                        WidgetInfo::labeled(
+                            WidgetType::Slider,
+                            true,
+                            format!("{label} transparency"),
+                        )
+                    });
+                    if slider.changed() {
+                        self.state[amount] = json!(value.round() as u8);
+                        if value.round() == 0. {
+                            on = false;
+                            self.state[blur] = json!(false);
+                        }
+                    }
+                    ui.painter().text(
+                        r.right_center(),
+                        Align2::RIGHT_CENTER,
+                        format!("{value:.0}%"),
+                        regular(13.),
+                        TEXT_2,
+                    );
+                });
+            });
+            widgets::separator(ui, 12.);
+            widgets::row(ui, 40., |ui| {
+                ui.add_space(10.);
+                ui.label(plain("Background blur", 13., TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(9.);
+                    if widgets::toggle(ui, &mut on, &format!("{label} background blur")).changed() {
+                        self.state[blur] = json!(on);
+                        if on && value == 0. {
+                            self.state[amount] = json!(25);
+                        }
+                    }
+                });
+            });
+        });
     }
     pub fn home_settings(&mut self, ui: &mut Ui) {
         self.switches(
             ui,
             "Show on Home",
             &[
+                ("homeDashboard", "Media dashboard with compact widgets"),
+                ("homeFocus", "Focus timer on the dashboard"),
                 ("homeWeather", "Weather"),
                 ("homeTasks", "Tasks and events"),
                 ("homeNote", "Quick note"),
@@ -118,6 +180,17 @@ impl App {
             60_000 - time.timestamp_millis().rem_euclid(60_000) as u64,
         ));
         let pages = self.pages();
+        if self.state["homeDashboard"] != false
+            && self.state["homeMedia"] != false
+            && pages.contains(&2)
+            && ui.available_width() >= 500.
+        {
+            self.dashboard(ui, &pages);
+            if self.state["homeNotifications"] != false {
+                self.notifications.history_ui(ui);
+            }
+            return;
+        }
         let mut jump = None;
         ui.spacing_mut().item_spacing.x = 8.;
         let weather = self.state["homeWeather"] != false && pages.contains(&8);

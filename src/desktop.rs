@@ -73,7 +73,7 @@ impl AuxWindow {
         if let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) {
             native::set_icon(handle.hwnd.get() as native::Handle);
             if let Some(search) = &search {
-                native::prepare_search(handle.hwnd.get() as native::Handle);
+                native::disable_window_transitions(handle.hwnd.get() as native::Handle);
                 let mut r = app.display().rect;
                 let scale = window.scale_factor() as f32;
                 let width = ((launcher::WIDTH * scale).round() as i32).min(r.right - r.left);
@@ -148,6 +148,7 @@ impl AuxWindow {
                         self.ctx.pixels_per_point(),
                         search.bounds,
                         progress,
+                        backdrop::Material::read(&v.app.state, true),
                     )
             });
         }
@@ -194,6 +195,7 @@ impl AuxWindow {
                     output.pixels_per_point,
                     search.bounds,
                     progress,
+                    backdrop::Material::read(&v.app.state, true),
                 )
             }) {
                 return false;
@@ -214,6 +216,7 @@ impl AuxWindow {
     }
 }
 struct View {
+    panes: [backdrop::Backdrop; 2],
     ctx: Context,
     window: Window,
     state: egui_winit::State,
@@ -268,6 +271,7 @@ impl View {
         }
         let progress = self.app.island[3];
         if progress <= 0.28
+            || self.app.wallpaper.active
             || self.app.notifications.height().is_some()
             || self.app.fullscreen
             || self.app.state["showDetails"] == false
@@ -298,7 +302,7 @@ impl View {
             if *width == w {
                 let top = ((COMPACT_HEIGHT + self.app.island[2]) * output.pixels_per_point).round()
                     as usize;
-                let opacity = ((progress - 0.28) / 0.72).clamp(0., 1.);
+                let opacity = surface::island_opacity(progress);
                 for (dst, src) in self.pixels[top.min(rows) * w..].iter_mut().zip(pixels) {
                     for c in 0..3 {
                         dst[c] = (src[c] as f32 * opacity) as u8;
@@ -351,7 +355,12 @@ impl View {
             self.surface = surface::Surface::new(w, h);
         }
         if let Some(surface) = &mut self.surface {
-            if !surface.present(&self.app, &self.pixels, output.pixels_per_point) {
+            if !surface.present(
+                &self.app,
+                &self.pixels,
+                output.pixels_per_point,
+                &mut self.panes,
+            ) {
                 eprintln!("Layered window: {}", std::io::Error::last_os_error());
                 el.exit();
             }
@@ -399,6 +408,7 @@ impl ApplicationHandler<Wake> for Desktop {
         state.init_accesskit(el, &window, self.proxy.clone());
         let app = App::new(&window, ctx.clone());
         let mut v = View {
+            panes: Default::default(),
             app,
             window,
             ctx,
@@ -526,7 +536,10 @@ impl ApplicationHandler<Wake> for Desktop {
                     if self.settings.is_none() {
                         self.settings = AuxWindow::new(el, self.proxy.clone(), &v.app, false);
                     }
-                    if let Some(s) = &self.settings {
+                    if let Some(s) = &mut self.settings {
+                        if std::mem::take(&mut v.app.wallpaper_settings) {
+                            s.section = settings::WALLPAPER;
+                        }
                         s.window.set_minimized(false);
                         s.window.set_visible(true);
                         s.window.focus_window();

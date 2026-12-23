@@ -937,7 +937,7 @@ impl App {
                         Vec2::splat(26.),
                     ),
                     Icon::List,
-                    GRAY,
+                    TRACK,
                 );
                 let title = ctx.fonts_mut(|f| {
                     f.layout_no_wrap("Page order and visibility".into(), semi(14.), TEXT)
@@ -1012,7 +1012,7 @@ impl App {
                                     Vec2::splat(21.),
                                 ),
                                 page_icon(n),
-                                page_color(n),
+                                TRACK,
                             );
                             let name = if strip::group(n) == NAMES[n] {
                                 NAMES[n].to_owned()
@@ -1135,7 +1135,7 @@ impl App {
         widgets::grouped(ui, |ui| {
             widgets::row(ui, 48., |ui| {
                 ui.add_space(12.);
-                theme::tile(ui, Icon::Info, ACCENT, 26.);
+                theme::tile(ui, Icon::Info, TRACK, 26.);
                 ui.allocate_ui_with_layout(vec2(300., 36.), Layout::top_down(Align::Min), |ui| {
                     ui.label(strong("Notifications", 14., TEXT));
                     ui.label(plain(
@@ -1168,7 +1168,7 @@ impl App {
         widgets::grouped(ui, |ui| {
             widgets::row(ui, 44., |ui| {
                 ui.add_space(12.);
-                theme::tile(ui, Icon::Monitor, ACCENT, 26.);
+                theme::tile(ui, Icon::Monitor, TRACK, 26.);
                 ui.add_space(2.);
                 ui.label(strong("Monitor", 14., TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1204,7 +1204,7 @@ impl App {
             widgets::separator(ui, 48.);
             widgets::row(ui, 44., |ui| {
                 ui.add_space(12.);
-                theme::tile(ui, Icon::Keyboard, INDIGO, 26.);
+                theme::tile(ui, Icon::Keyboard, TRACK, 26.);
                 ui.add_space(2.);
                 ui.label(strong("Global shortcut", 14., TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1236,7 +1236,7 @@ impl App {
             widgets::separator(ui, 48.);
             widgets::row(ui, 44., |ui| {
                 ui.add_space(12.);
-                theme::tile(ui, Icon::Power, GREEN, 26.);
+                theme::tile(ui, Icon::Power, TRACK, 26.);
                 ui.add_space(2.);
                 ui.label(plain("Start Ravenotch when I sign in", 14., TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1262,14 +1262,8 @@ impl App {
         let mut revoke: Option<usize> = None;
         widgets::grouped(ui, |ui| {
             let entries = [
-                (
-                    0usize,
-                    "translation",
-                    "MyMemory translation",
-                    Icon::Globe,
-                    ACCENT,
-                ),
-                (1, "weather", "Open-Meteo weather", Icon::CloudSun, SKY),
+                (0usize, "translation", "MyMemory translation", Icon::Globe),
+                (1, "weather", "Open-Meteo weather", Icon::CloudSun),
                 (
                     2,
                     "lyrics",
@@ -1279,17 +1273,16 @@ impl App {
                         "LRCLIB lyrics"
                     },
                     Icon::Music,
-                    PINK,
                 ),
             ];
-            for (pos, (i, key, label, icon, color)) in entries.into_iter().enumerate() {
+            for (pos, (i, key, label, icon)) in entries.into_iter().enumerate() {
                 if pos > 0 {
                     widgets::separator(ui, 50.);
                 }
                 let on = self.state[key] == true;
                 widgets::row(ui, 40., |ui| {
                     ui.add_space(12.);
-                    theme::tile(ui, icon, color, 24.);
+                    theme::tile(ui, icon, TRACK, 24.);
                     ui.add_space(6.);
                     ui.label(plain(label, 14., TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

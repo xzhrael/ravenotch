@@ -500,7 +500,7 @@ impl Inbox {
 
     pub fn show(&mut self, ui: &mut Ui, width: f32, height: f32, t: f32) {
         let Some(b) = &mut self.current else { return };
-        let fade = ((t - 0.28) / 0.72).clamp(0., 1.);
+        let fade = surface::island_opacity(t);
         let inset = (width - 440.).max(0.) * 0.5 + 24.;
         let top = ui.max_rect().top();
         let rect = Rect::from_min_max(

@@ -103,29 +103,71 @@ impl App {
             .iter()
             .position(|&n| group(n) == group(self.page))
             .unwrap_or(0);
-        let mut count = pages.len();
-        let (tabs, labels, selected_idx) = loop {
-            let first = index.saturating_sub(count / 2).min(pages.len() - count);
-            let tabs = &pages[first..first + count];
-            let labels: Vec<_> = tabs.iter().map(|&n| group(n)).collect();
-            if count == 1 || widgets::tab_width(&ctx, &labels) <= ui.available_width() - 136. {
-                break (tabs, labels, index - first);
-            }
-            count -= 1;
-        };
-        let mut selected = selected_idx;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            if let Some(i) = widgets::segments(
-                ui,
-                "nav-tabs",
-                &labels,
-                &mut selected,
-                13.,
-                if self.floating { 16 } else { 9 },
-            ) {
-                let dir = if i > selected_idx { 1. } else { -1. };
-                self.go(&ctx, tabs[i], dir);
+            let width = ui.available_width();
+            let stride = ((width - 216.) / pages.len() as f32).clamp(26., 35.);
+            let side = (width - stride * pages.len() as f32 - 6.) * 0.5;
+            let (title, _) = ui.allocate_exact_size(vec2(side - 4., 34.), Sense::hover());
+            ui.painter().text(
+                title.left_center() + vec2(3., 0.),
+                Align2::LEFT_CENTER,
+                group(self.page),
+                semi(16.),
+                TEXT,
+            );
+            let (bar, _) = ui.allocate_exact_size(vec2(width - side * 2., 34.), Sense::hover());
+            let p = ui.painter().clone();
+            p.rect_filled(bar, 17, CARD);
+            let x = spring::track(&ctx, Id::new("nav-highlight"), index as f32);
+            let center = |i: f32| bar.left_center() + vec2(3. + (i + 0.5) * stride, 0.);
+            p.rect_filled(
+                Rect::from_center_size(center(x), vec2(stride, 27.)),
+                14,
+                TEXT,
+            );
+            for (i, &page) in pages.iter().enumerate() {
+                let c = center(i as f32);
+                let rect = Rect::from_center_size(c, vec2(stride, 32.));
+                let label = group(page);
+                let button = ui
+                    .interact(rect, ui.id().with(("nav", label)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(label);
+                button.widget_info(|| {
+                    WidgetInfo::selected(WidgetType::Button, true, i == index, label)
+                });
+                let icon = match label {
+                    "System" => Icon::Sliders,
+                    "Planner" => Icon::Calendar,
+                    "Library" => Icon::Folder,
+                    _ => page_icon(page),
+                };
+                let hover = tween(&ctx, button.id, button.hovered(), 0.12);
+                icons::draw(
+                    &p,
+                    icon,
+                    c,
+                    16. + hover,
+                    if (i as f32 - x).abs() < 0.5 {
+                        BG
+                    } else if button.hovered() {
+                        TEXT
+                    } else {
+                        TEXT_2
+                    },
+                );
+                if button.has_focus() {
+                    p.rect_stroke(
+                        rect,
+                        16,
+                        Stroke::new(1.5_f32, ACCENT_TEXT),
+                        StrokeKind::Inside,
+                    );
+                }
+                if button.clicked() && i != index {
+                    self.go(&ctx, page, if i > index { 1. } else { -1. });
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::fired(
@@ -155,16 +197,6 @@ impl App {
                 }
                 if self.tray.show(&ctx, &btn, &mut self.picker, self.h) {
                     self.open_settings(&ctx);
-                }
-                for (icon, label, dir) in [
-                    (Icon::ChevronRight, "Next page (Alt + Right)", 1),
-                    (Icon::ChevronLeft, "Previous page (Alt + Left)", -1),
-                ] {
-                    if widgets::fired(
-                        &widgets::icon_button(ui, icon, label, 30.).on_hover_text(label),
-                    ) {
-                        self.step(&ctx, dir);
-                    }
                 }
             });
         });

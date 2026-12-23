@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod agenda;
+mod backdrop;
+mod dashboard;
 mod devices;
 mod home;
 mod launcher;
@@ -28,6 +30,7 @@ mod surface;
 mod taskbar;
 mod theme;
 mod tray;
+mod wallpaper;
 mod widgets;
 use crate::theme::*;
 use crate::widgets::Kind;
@@ -109,6 +112,8 @@ fn load(data: &[u8]) -> Option<Value> {
     Some(s)
 }
 enum Event {
+    TrayUnavailable,
+    Wallpaper,
     Search,
     PointerUp(Pos2),
     Toggle,
@@ -126,6 +131,9 @@ enum Event {
     Stored(Result<PathBuf, String>),
 }
 struct App {
+    wallpaper: wallpaper::Picker,
+    wallpaper_key_ok: bool,
+    wallpaper_settings: bool,
     search_requested: bool,
     search_key_ok: bool,
     taskbar: taskbar::Taskbar,
@@ -228,6 +236,9 @@ impl App {
         Self {
             search_requested: false,
             search_key_ok: launcher::register(h, &state),
+            wallpaper_key_ok: native::wallpaper_key(h),
+            wallpaper_settings: false,
+            wallpaper: Default::default(),
             taskbar: Default::default(),
             bubble: Default::default(),
             island: [0.; 4],
@@ -315,6 +326,7 @@ impl App {
             .unwrap_or_default()
     }
     fn set_open(&mut self, ctx: &Context, on: bool) {
+        self.wallpaper.open = false;
         self.notifications.dismiss(ctx);
         self.open = on;
         self.devices.close();
@@ -381,7 +393,25 @@ impl App {
     fn events(&mut self, ctx: &Context) {
         while let Ok(evt) = self.rx.try_recv() {
             match evt {
-                Event::Search => self.search_requested = true,
+                Event::TrayUnavailable => {
+                    self.notice =
+                        "Tray menu unavailable. Open Windows’ hidden icons once, then try again."
+                            .into()
+                }
+                Event::Wallpaper => {
+                    if self.wallpaper.open {
+                        self.wallpaper.open = false;
+                    } else {
+                        self.set_open(ctx, false);
+                        self.wallpaper.open(ctx, &self.state);
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
+                    ctx.request_repaint();
+                }
+                Event::Search => {
+                    self.wallpaper.open = false;
+                    self.search_requested = true;
+                }
                 Event::Toggle => self.set_open(ctx, !self.open),
                 Event::PointerUp(p) => self.notifications.pointer_up(p / ctx.pixels_per_point()),
                 Event::Open => self.set_open(ctx, true),
@@ -584,11 +614,14 @@ impl App {
         if fullscreen && self.open {
             self.set_open(ctx, false);
         }
+        self.wallpaper.update(ctx, fullscreen);
         self.notifications.configure(&self.state);
         self.notifications.update(
             ctx,
             self.state["notifications"] == true,
-            self.open || (self.notifications.height().is_none() && self.opacity > 0.1),
+            self.open
+                || self.wallpaper.active
+                || (self.notifications.height().is_none() && self.opacity > 0.1),
             fullscreen || (self.fullscreen && self.state["muteFullscreen"] != false),
         );
         let mut dropped = false;
@@ -623,11 +656,7 @@ impl App {
         let music = self.compact_music();
         let timer = self.compact_timer();
         let target = if self.open {
-            if self.picker {
-                self.heights[self.page].max(185.)
-            } else {
-                self.heights[self.page]
-            }
+            self.heights[self.page]
         } else {
             COMPACT_HEIGHT
         };
@@ -644,7 +673,11 @@ impl App {
         } else {
             idle
         };
-        let banner = self.notifications.height();
+        let banner = if self.wallpaper.open {
+            Some(wallpaper::HEIGHT)
+        } else {
+            self.notifications.height()
+        };
         self.compact_width = (compact.min(size.x) * scale).round() as i32;
         let (reveal, transitioning) =
             self.visibility
@@ -668,17 +701,30 @@ impl App {
         let (mut island, separating) = self.bubble.sample(
             Instant::now(),
             if let Some(height) = banner {
-                [440_f32.min(size.x), height, 8., 1.]
+                [
+                    if self.wallpaper.open {
+                        size.x
+                    } else {
+                        440_f32.min(size.x)
+                    },
+                    height,
+                    8.,
+                    1.,
+                ]
             } else {
-                [compact.min(200.), 0., 0., 0.]
+                [28., 0., 0., 0.]
             },
             banner.is_some(),
             self.motion && !fullscreen && !self.open,
         );
         let progress = island[3].clamp(0., 1.);
-        // Stretch the neck mid-flight, then let the detached island settle back.
-        island[2] += 22. * progress * (1. - progress);
+        island[0] = surface::liquid_width(island[0], island[1], progress);
+        island[2] = progress * progress * (8. + 36. * (1. - progress));
         self.island = island;
+        if self.wallpaper.active && !self.wallpaper.open && progress == 0. {
+            self.wallpaper.release();
+            ctx.request_repaint();
+        }
         if separating {
             ctx.request_repaint();
         }
@@ -719,14 +765,21 @@ impl App {
         CentralPanel::default()
             .frame(Frame::NONE.fill(theme::BG))
             .show(ctx, |ui| {
-                if banner.is_some() && island[3] > 0.28 {
+                if (banner.is_some() || self.wallpaper.active) && island[3] > 0.28 {
                     let top = COMPACT_HEIGHT + island[2];
                     let mut preview = ui.new_child(
                         UiBuilder::new()
                             .max_rect(Rect::from_min_size(pos2(0., top), vec2(size.x, island[1]))),
                     );
-                    self.notifications
-                        .show(&mut preview, size.x, island[1], island[3]);
+                    if self.wallpaper.active {
+                        if self.wallpaper.show(&mut preview, island[3]) {
+                            self.wallpaper_settings = true;
+                            self.open_settings(ctx);
+                        }
+                    } else {
+                        self.notifications
+                            .show(&mut preview, size.x, island[1], island[3]);
+                    }
                 }
                 if self.open && t > 0.28 {
                     let inner = Rect::from_min_max(

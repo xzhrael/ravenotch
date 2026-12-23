@@ -3,8 +3,8 @@ use crate::HOME;
 use egui::*;
 
 pub const BG: Color32 = Color32::BLACK;
-pub const CARD: Color32 = Color32::from_rgb(28, 28, 30);
-pub const CARD_HI: Color32 = Color32::from_rgb(44, 44, 46);
+pub const CARD: Color32 = Color32::from_rgb(22, 22, 25);
+pub const CARD_HI: Color32 = Color32::from_rgb(39, 39, 44);
 pub const TRACK: Color32 = Color32::from_rgb(58, 58, 60);
 pub const SEPARATOR: Color32 = Color32::from_rgb(54, 54, 56);
 pub const MENU: Color32 = Color32::from_rgb(44, 44, 46);
@@ -22,7 +22,6 @@ pub const RED: Color32 = Color32::from_rgb(255, 69, 58);
 pub const GREEN: Color32 = Color32::from_rgb(48, 209, 88);
 pub const ORANGE: Color32 = Color32::from_rgb(255, 159, 10);
 pub const YELLOW: Color32 = Color32::from_rgb(255, 214, 10);
-pub const TEAL: Color32 = Color32::from_rgb(48, 176, 199);
 pub const INDIGO: Color32 = Color32::from_rgb(94, 92, 230);
 pub const PURPLE: Color32 = Color32::from_rgb(175, 82, 222);
 pub const PINK: Color32 = Color32::from_rgb(250, 44, 72);
@@ -189,23 +188,6 @@ pub fn page_icon(n: usize) -> Icon {
         super::TASKBAR => Icon::Monitor,
         HOME => Icon::Home,
         _ => Icon::Gear,
-    }
-}
-
-pub fn page_color(n: usize) -> Color32 {
-    match n {
-        0 => RED,
-        1 => GRAY,
-        2 => PINK,
-        3 => ORANGE,
-        4 => INDIGO,
-        5 => YELLOW,
-        6 => TEAL,
-        7 => ACCENT,
-        8 => SKY,
-        9 => GREEN,
-        HOME => ORANGE,
-        _ => GRAY,
     }
 }
 

@@ -505,11 +505,7 @@ impl Search {
             }
         }
         CentralPanel::default()
-            .frame(
-                Frame::NONE
-                    .fill(Color32::from_rgb(32, 33, 37))
-                    .inner_margin(8),
-            )
+            .frame(Frame::NONE.fill(theme::BG).inner_margin(8))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let display_height = ui.available_height() + 16.;
@@ -533,14 +529,6 @@ impl Search {
                     spring::track(ctx, Id::new("search-height"), desired).clamp(0., display_height);
                 let top = (display_height - height) * 0.5;
                 self.bounds = (top, height);
-                let shell =
-                    Rect::from_min_size(pos2(0., top), vec2(ui.available_width() + 16., height));
-                ui.painter().rect_stroke(
-                    shell,
-                    RADIUS,
-                    Stroke::new(1_f32, Color32::from_white_alpha(52)),
-                    StrokeKind::Inside,
-                );
                 ui.add_space(top);
                 let mut changed = false;
                 widgets::row(ui, BAR_HEIGHT - 16., |ui| {

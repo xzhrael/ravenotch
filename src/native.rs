@@ -10,7 +10,7 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 pub type Handle = HWND;
-pub fn prepare_search(h: Handle) {
+pub fn disable_window_transitions(h: Handle) {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
     };
@@ -223,6 +223,7 @@ fn emit(e: Event) {
 }
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
     match msg {
+        WM_HOTKEY if w == 3 => emit(Event::Wallpaper),
         WM_HOTKEY if w == 2 => emit(Event::Search),
         WM_HOTKEY => emit(Event::Toggle),
         WM_LBUTTONUP => emit(Event::PointerUp(pos2(
@@ -265,6 +266,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize, _: usize, 
             tray(h, false);
             UnregisterHotKey(h, 1);
             UnregisterHotKey(h, 2);
+            UnregisterHotKey(h, 3);
             RemoveClipboardFormatListener(h);
         }
         _ => {}
@@ -360,6 +362,17 @@ unsafe fn clipboard(h: HWND) -> Option<String> {
     })();
     CloseClipboard();
     result
+}
+pub fn wallpaper_key(h: HWND) -> bool {
+    unsafe { RegisterHotKey(h, 3, MOD_ALT | MOD_NOREPEAT, b'W' as u32) != 0 }
+}
+pub fn tray_menu(h: HWND) {
+    unsafe {
+        PostMessageW(h, TRAY, 1, WM_RBUTTONUP as isize);
+    }
+}
+pub fn tray_unavailable() {
+    emit(Event::TrayUnavailable);
 }
 pub fn hotkey(h: HWND, key: u32) -> bool {
     unsafe {

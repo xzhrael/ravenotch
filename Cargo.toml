@@ -8,6 +8,7 @@ strip = true
 opt-level = 2
 
 [dependencies]
+windows-numerics = "0.3"
 raw-window-handle = "0.6"
 egui = "0.33"
 egui-winit = {version="0.33", features=["accesskit"]}
@@ -18,12 +19,12 @@ ureq = { version = "3", default-features = false, features = ["native-tls", "gzi
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 sysinfo = "0.37"
 rfd = "0.15"
-windows = { version = "0.62", features = ["ApplicationModel","UI_Notifications_Management","Win32_UI_Accessibility","Media_Control","Devices_Radios","Storage_Streams","Foundation_Collections","Win32_System_Com","Win32_Media_Audio_Endpoints","Win32_System_WinRT","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_UI_Shell","Win32_System_Ole"] }
+windows = { version = "0.62", features = ["System","UI_Composition_Desktop","Win32_System_WinRT_Composition","ApplicationModel","UI_Notifications_Management","Win32_UI_Accessibility","Media_Control","Devices_Radios","Storage_Streams","Foundation_Collections","Win32_System_Com","Win32_Media_Audio_Endpoints","Win32_System_WinRT","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_UI_Shell","Win32_System_Ole"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation","Win32_Graphics_Gdi","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_UI_HiDpi","Win32_System_DataExchange","Win32_System_Memory","Win32_System_Power","Win32_System_Registry","Win32_Security","Win32_Devices_Display","Win32_System_Threading","Win32_System_SystemInformation","Win32_System_ProcessStatus","Win32_Devices_Bluetooth","Win32_NetworkManagement_WiFi","Win32_NetworkManagement_Ndis"] }
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
-features = ["Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem"]
+features = ["Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_Storage_FileSystem", "Win32_Storage_Xps"]
 
 [build-dependencies]
 winresource = "0.1.34"

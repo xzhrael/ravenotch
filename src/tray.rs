@@ -14,6 +14,7 @@ const CELL: f32 = 32.;
 
 struct Item<T> {
     name: String,
+    tooltip: String,
     pid: u32,
     path: PathBuf,
     image: T,
@@ -142,6 +143,7 @@ fn read_icon(
     let name = path.file_stem()?.to_string_lossy().into_owned();
     Some(Item {
         name,
+        tooltip: text(key, sub, "InitialTooltip").unwrap_or_default(),
         pid,
         path,
         image: ColorImage::from_rgba_unmultiplied(
@@ -218,7 +220,6 @@ impl Dropdown {
     pub fn refresh(&mut self, ctx: &Context) {
         let (tx, rx) = channel();
         self.pending = Some(rx);
-        self.icons.clear();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(snapshot());
@@ -226,17 +227,13 @@ impl Dropdown {
         });
     }
     pub fn show(&mut self, ctx: &Context, button: &Response, open: &mut bool, owner: HWND) -> bool {
-        let t = spring::track(ctx, button.id.with("dropdown"), if *open { 1. } else { 0. })
-            .clamp(0., 1.);
-        if !*open && t <= 0.001 {
-            self.icons.clear();
-            return false;
-        }
         if let Some(items) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.pending = None;
+            self.icons.clear();
             self.failed = items.is_none();
             for Item {
                 name,
+                tooltip,
                 pid,
                 path,
                 image,
@@ -244,17 +241,44 @@ impl Dropdown {
             {
                 self.icons.push(Item {
                     name,
+                    tooltip,
                     pid,
                     path,
                     image: ctx.load_texture("tray", image, TextureOptions::LINEAR),
                 });
             }
         }
+        // Anchor the first visible frame to the measured icon grid, not a loading label.
+        let ready = self.pending.is_none() || !self.icons.is_empty();
+        let t = spring::track(
+            ctx,
+            button.id.with("dropdown"),
+            if *open && ready { 1. } else { 0. },
+        )
+        .clamp(0., 1.);
+        if !*open && t <= 0.001 {
+            self.pending = None;
+            self.icons.clear();
+            return false;
+        }
+        if !ready {
+            if ctx.input(|i| i.pointer.any_pressed()) && !button.hovered() {
+                *open = false;
+            }
+            return false;
+        }
+        let width = CELL
+            * if self.icons.is_empty() {
+                5.
+            } else {
+                self.icons.len().min(5) as f32
+            };
         let mut settings = false;
         let area = Area::new(Id::new("system-tray"))
             .order(Order::Foreground)
-            .pivot(Align2::RIGHT_TOP)
-            .fixed_pos(button.rect.right_bottom() + vec2(0., 6. * t))
+            .fade_in(false)
+            .constrain(false)
+            .fixed_pos(button.rect.right_bottom() + vec2(-width - 14., 6. * t))
             .show(ctx, |ui| {
                 ui.set_opacity(t);
                 Frame::NONE
@@ -263,16 +287,10 @@ impl Dropdown {
                     .inner_margin(6)
                     .stroke(Stroke::new(1_f32, TRACK))
                     .show(ui, |ui| {
-                        ui.set_width(if self.icons.is_empty() {
-                            CELL * 5.
-                        } else {
-                            CELL * self.icons.len().min(5) as f32
-                        });
+                        ui.set_width(width);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         if self.icons.is_empty() {
-                            let text = if self.pending.is_some() {
-                                "Loading icons…"
-                            } else if self.failed {
+                            let text = if self.failed {
                                 "Tray icons unavailable"
                             } else {
                                 "No active tray icons"
@@ -338,6 +356,20 @@ impl Dropdown {
 }
 impl Item<TextureHandle> {
     fn action(&self, owner: HWND, menu: bool) -> bool {
+        if menu {
+            if self.pid == std::process::id() {
+                native::tray_menu(owner);
+            } else {
+                let tooltip = self.tooltip.clone();
+                let name = self.name.clone();
+                std::thread::spawn(move || {
+                    if !context_menu(&name, &tooltip) {
+                        native::tray_unavailable();
+                    }
+                });
+            }
+            return false;
+        }
         let mut list = Vec::<(usize, String)>::new();
         unsafe {
             EnumWindows(Some(taskbar::collect), (&mut list as *mut Vec<_>) as isize);
@@ -356,7 +388,7 @@ impl Item<TextureHandle> {
         } else if window.is_some() {
             labels.insert(0, "Switch to window");
         }
-        let index = if menu || labels.len() == 2 {
+        let index = if labels.len() == 2 {
             taskbar::menu(owner, &labels).wrapping_sub(1)
         } else {
             0
@@ -383,4 +415,101 @@ impl Item<TextureHandle> {
         }
         false
     }
+}
+
+fn context_menu(name: &str, tooltip: &str) -> bool {
+    use windows::Win32::System::Com::*;
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+            return false;
+        }
+        let result = invoke_menu(name, tooltip);
+        CoUninitialize();
+        result.is_ok()
+    }
+}
+
+unsafe fn invoke_menu(name: &str, tooltip: &str) -> windows::core::Result<()> {
+    use windows::{
+        core::Interface,
+        Win32::{System::Com::*, UI::Accessibility::*},
+    };
+    let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+    let cond = automation.CreatePropertyCondition(
+        UIA_AutomationIdPropertyId,
+        &windows::Win32::System::Variant::VARIANT::from("NotifyItemIcon"),
+    )?;
+    let mut found = None;
+    // The Win11 overflow bridge remains accessible after Explorer hides it.
+    // Ask the icon itself for its menu without toggling the taskbar flyout.
+    for class in ["Shell_TrayWnd", "TopLevelWindowForOverflowXamlIsland"] {
+        let root = FindWindowW(wide(class).as_ptr(), null());
+        if root.is_null() {
+            continue;
+        }
+        let bridge = FindWindowExW(
+            root,
+            null_mut(),
+            wide("Windows.UI.Composition.DesktopWindowContentBridge").as_ptr(),
+            null(),
+        );
+        if bridge.is_null() {
+            continue;
+        }
+        let parent = automation.ElementFromHandle(windows::Win32::Foundation::HWND(bridge))?;
+        let icons = parent.FindAll(TreeScope_Descendants, &cond)?;
+        for i in 0..icons.Length()? {
+            let el = icons.GetElement(i)?;
+            let label = el.CurrentName()?.to_string();
+            if matches_icon(&label, tooltip, name) {
+                if found.is_some() {
+                    return Err(windows::core::Error::empty());
+                }
+                found = Some(el);
+            }
+        }
+    }
+    found
+        .ok_or_else(windows::core::Error::empty)?
+        .cast::<IUIAutomationElement3>()?
+        .ShowContextMenu()
+}
+
+fn matches_icon(label: &str, tooltip: &str, name: &str) -> bool {
+    let first = |s: &str| s.lines().next().unwrap_or_default().trim().to_lowercase();
+    let actual = first(label);
+    if actual.is_empty() {
+        return false;
+    }
+    if actual == first(tooltip) || actual == first(name) {
+        return true;
+    }
+    let title = actual
+        .rsplit_once(" v")
+        .filter(|(_, version)| {
+            version.starts_with(|c: char| c.is_ascii_digit())
+                && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+        .map_or(actual.as_str(), |(title, _)| title);
+    title.split_whitespace().collect::<String>() == first(name)
+}
+
+#[test]
+fn menu_identity() {
+    assert!(matches_icon(
+        "Example Manager\nIdle",
+        "Example Manager",
+        "Manager"
+    ));
+    assert!(matches_icon(
+        " Example Tool v1.7\nRunning",
+        "",
+        "ExampleTool"
+    ));
+    assert!(!matches_icon(
+        "Example Tool Plus",
+        "Example Tool",
+        "ExampleTool"
+    ));
+    assert!(!matches_icon("", "", "Widget"));
 }

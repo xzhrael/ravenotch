@@ -1,54 +1,91 @@
 use super::*;
 use icons::Icon;
 
-const SECTIONS: [(&str, Icon, Color32); 10] = [
-    ("General", Icon::Gear, GRAY),
-    ("Appearance", Icon::Monitor, INDIGO),
-    ("Pages", Icon::List, ACCENT),
-    ("Home", Icon::Home, ORANGE),
-    ("Compact view", Icon::Clock, INDIGO),
-    ("Notifications", Icon::Info, RED),
-    ("Focus", Icon::Timer, GREEN),
-    ("Clipboard", Icon::Copy, ACCENT),
-    ("Online services", Icon::Globe, SKY),
-    ("Search", Icon::Search, ACCENT),
+pub const WALLPAPER: usize = 10;
+const SECTIONS: [(&str, Icon); 11] = [
+    ("General", Icon::Gear),
+    ("Appearance", Icon::Monitor),
+    ("Pages", Icon::List),
+    ("Home", Icon::Home),
+    ("Compact view", Icon::Clock),
+    ("Notifications", Icon::Info),
+    ("Focus", Icon::Timer),
+    ("Clipboard", Icon::Copy),
+    ("Online services", Icon::Globe),
+    ("Search", Icon::Search),
+    ("Wallpaper", Icon::Folder),
 ];
 
 impl App {
     pub fn settings_window(&mut self, ctx: &Context, panel: &Context, section: &mut usize) {
         set_popup_open(ctx, false);
         SidePanel::left("sections")
-            .exact_width(208.)
+            .exact_width(216.)
             .resizable(false)
             .frame(
                 Frame::NONE
-                    .fill(Color32::from_rgb(31, 31, 34))
+                    .fill(Color32::from_rgb(6, 6, 8))
                     .inner_margin(12),
             )
             .show(ctx, |ui| {
                 ui.add_space(9.);
                 ui.horizontal(|ui| {
                     ui.add_space(8.);
-                    ui.label(strong("Ravenotch", 19., TEXT));
+                    let (logo, _) = ui.allocate_exact_size(Vec2::splat(24.), Sense::hover());
+                    ui.painter().rect_filled(logo, 7, TEXT);
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(logo.center(), vec2(16., 7.)),
+                        4,
+                        BG,
+                    );
+                    ui.label(strong("Ravenotch", 17., TEXT));
                 });
-                ui.add_space(18.);
+                ui.add_space(12.);
+                let filter_id = Id::new("section-filter");
+                let mut filter = ctx.data(|d| d.get_temp::<String>(filter_id).unwrap_or_default());
+                if widgets::field(
+                    ui,
+                    "filter",
+                    &mut filter,
+                    "Find a section",
+                    ui.available_width(),
+                    48,
+                )
+                .changed()
+                {
+                    ctx.data_mut(|d| d.insert_temp(filter_id, filter.clone()));
+                }
+                let query = filter.trim().to_lowercase();
+                ui.add_space(10.);
                 ScrollArea::vertical().show(ui, |ui| {
-                    for (i, &(name, icon, color)) in SECTIONS.iter().enumerate() {
-                        if i == 3 || i == 7 {
-                            ui.add_space(8.);
+                    let mut matches = 0;
+                    for (i, &(name, icon)) in SECTIONS.iter().enumerate() {
+                        if !name.to_lowercase().contains(&query) {
+                            continue;
+                        }
+                        matches += 1;
+                        if (i == 3 || i == 7) && query.is_empty() {
+                            ui.add_space(4.);
                             widgets::separator(ui, 8.);
-                            ui.add_space(8.);
+                            ui.add_space(4.);
                         }
                         let selected = *section == i;
                         let (rect, r) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), 37.), Sense::click());
+                            ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
                         let r = r.on_hover_cursor(CursorIcon::PointingHand);
                         r.widget_info(|| {
                             WidgetInfo::selected(WidgetType::Button, true, selected, name)
                         });
                         let p = ui.painter();
-                        if selected || r.hovered() {
-                            p.rect_filled(rect, 9, if selected { BLUE_FILL } else { TRACK });
+                        let highlight = tween(ctx, ("section", i), selected, 0.15);
+                        if highlight > 0. || r.hovered() {
+                            p.rect_filled(
+                                rect,
+                                8,
+                                Color32::from_white_alpha(
+                                    (highlight * 32.) as u8 + if r.hovered() { 15 } else { 0 },
+                                ),
+                            );
                         }
                         if r.has_focus() {
                             p.rect_stroke(
@@ -59,21 +96,27 @@ impl App {
                             );
                         }
                         let pos = rect.left_center();
-                        paint_tile(
+                        icons::draw(
                             p,
-                            Rect::from_center_size(pos + vec2(20., 0.), Vec2::splat(23.)),
                             icon,
-                            color,
+                            pos + vec2(19., 0.),
+                            16.,
+                            if selected { TEXT } else { TEXT_2 },
                         );
                         p.text(
-                            pos + vec2(41., 0.),
+                            pos + vec2(37., 0.),
                             Align2::LEFT_CENTER,
                             name,
                             if selected { semi(14.) } else { regular(14.) },
-                            TEXT,
+                            if selected || r.hovered() {
+                                TEXT
+                            } else {
+                                Color32::from_gray(208)
+                            },
                         );
                         if widgets::fired(&r) {
                             *section = i;
+                            ctx.animate_value_with_time("settings-slide".into(), 0., 0.);
                             self.ordering = i == 2;
                             ctx.memory_mut(|m| {
                                 m.data.insert_temp(popup_id().with("select"), Id::NULL)
@@ -81,13 +124,18 @@ impl App {
                             ctx.request_repaint();
                         }
                     }
+                    if matches == 0 {
+                        ui.label(plain("No matching sections", 13., TEXT_2));
+                    }
                 });
             });
-        CentralPanel::default().frame(Frame::NONE.fill(Color32::from_rgb(17,17,19)).inner_margin(28))
+        CentralPanel::default().frame(Frame::NONE.fill(Color32::from_rgb(13,13,16)).inner_margin(26))
             .show(ctx, |ui| {
                 ui.set_max_width(ui.available_width().min(740.));
-                theme::large_title(ui, SECTIONS[*section].0);
-                ui.add_space(14.);
+                ui.label(strong(SECTIONS[*section].0,23.,TEXT));
+                let progress=spring::ease(ctx.animate_value_with_time("settings-slide".into(),1.,seconds(ctx,0.22)));
+                ui.add_space(14.+(1.-progress)*7.);
+                ui.set_opacity(0.55+0.45*progress);
                 ScrollArea::vertical().id_salt(("settings", *section)).auto_shrink([false,false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 8.;
                     if !self.notice.is_empty() && theme::notice(ui, &self.notice) {
@@ -179,6 +227,32 @@ impl App {
                             ui.label(plain("Keep up to 20 text copies in memory. Copies can include passwords. Turning history off clears the list.", 13., TEXT_2));
                         }
                         9=>self.search_settings(ui),
+                        WALLPAPER => {
+                            ui.label(plain("Press Alt+W to browse wallpapers. Select a picture to set it on all monitors.",14.,TEXT));
+                            if !self.wallpaper_key_ok {
+                                ui.label(plain("Alt+W is in use. Free the shortcut and restart Ravenotch.",13.,TEXT_2));
+                            }
+                            ui.add_space(12.);
+                            if let Some(path) = self.state["wallpaperFolder"].as_str() {
+                                ui.add(Label::new(plain(path,14.,TEXT)).truncate()).on_hover_text(path);
+                            }
+                            ui.horizontal(|ui| {
+                                let set = self.state["wallpaperFolder"].is_string();
+                                if widgets::fired(&widgets::button(ui,if set {"Change folder"} else {"Choose folder"},Kind::Plain)) {
+                                    if let Some(path)=rfd::FileDialog::new().pick_folder() {
+                                        self.state["wallpaperFolder"]=json!(path);
+                                        self.wallpaper.open=false;
+                                        panel.request_repaint();
+                                    }
+                                }
+                                if set && widgets::fired(&widgets::button(ui,"Remove folder",Kind::Plain)) {
+                                    self.state["wallpaperFolder"]=Value::Null;
+                                    self.wallpaper.open=false;
+                                    panel.request_repaint();
+                                }
+                            });
+                            ui.label(plain("Only JPG and PNG images directly inside this folder appear in the picker.",13.,TEXT_2));
+                        }
                         _ => {
                             self.online_settings(ui);
                             ui.label(plain("Enable a service from its feature page. Revoke access here to stop future requests.", 13., TEXT_2));
@@ -244,6 +318,8 @@ impl App {
                 self.state["searchKey"] = json!(key);
                 self.search_key_ok = launcher::register(self.h, &self.state);
                 self.notice = "That shortcut is already in use. Choose another combination.".into();
+            } else if !self.wallpaper_key_ok {
+                self.wallpaper_key_ok = native::wallpaper_key(self.h);
             }
         }
         if !self.search_key_ok {

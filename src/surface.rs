@@ -3,6 +3,127 @@ use std::ptr::null_mut;
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 type Pixel = [u8; 4];
+
+pub struct DesktopFade {
+    window: HWND,
+    previous: Surface,
+}
+
+impl DesktopFade {
+    pub fn capture() -> Option<Self> {
+        use windows_sys::Win32::Storage::Xps::PrintWindow;
+        unsafe {
+            // Paint only the shell desktop. Foreground windows must stay live above the fade.
+            let shell = GetShellWindow();
+            let mut bounds = RECT::default();
+            if shell.is_null() || GetWindowRect(shell, &mut bounds) == 0 {
+                return None;
+            }
+            let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+            if w <= 0 || h <= 0 || w as i64 * h as i64 > 33_554_432 {
+                return None;
+            }
+            let previous = Surface::new(w as usize, h as usize)?;
+            if PrintWindow(shell, previous.dc, PW_RENDERFULLCONTENT) == 0 {
+                return None;
+            }
+            GdiFlush();
+            let pixels = std::slice::from_raw_parts_mut(previous.bits, w as usize * h as usize);
+            if pixels.iter().step_by(97).all(|p| p[..3] == [0; 3]) {
+                return None;
+            }
+            for pixel in pixels {
+                pixel[3] = 255
+            }
+            let window = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+                windows_sys::core::w!("STATIC"),
+                std::ptr::null(),
+                WS_POPUP,
+                bounds.left,
+                bounds.top,
+                w,
+                h,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                std::ptr::null(),
+            );
+            if window.is_null() {
+                return None;
+            }
+            let fade = Self { window, previous };
+            native::disable_window_transitions(window);
+            let above = GetWindow(shell, GW_HWNDPREV);
+            if above.is_null()
+                || !fade.previous.upload(window, 1.)
+                || SetWindowPos(
+                    window,
+                    above,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ) == 0
+            {
+                return None;
+            }
+            Some(fade)
+        }
+    }
+
+    pub fn reveal(self) -> usize {
+        use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+        let start = Instant::now();
+        let mut frames = 0;
+        loop {
+            let t = (start.elapsed().as_secs_f32() / 0.55).min(1.);
+            if t >= 1.
+                || !self
+                    .previous
+                    .upload(self.window, 1. - t * t * (3. - 2. * t))
+            {
+                break;
+            }
+            frames += 1;
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, self.window, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                if DwmFlush() < 0 {
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+            }
+        }
+        frames
+    }
+}
+
+#[test]
+#[ignore = "Requires an interactive Windows desktop"]
+fn desktop_fade_stays_below_apps() {
+    unsafe {
+        let shell = GetShellWindow();
+        let front = GetForegroundWindow();
+        let fade = DesktopFade::capture().expect("Desktop unavailable");
+        assert_eq!(GetWindow(fade.window, GW_HWNDNEXT), shell);
+        assert_ne!(IsWindowVisible(fade.window), 0);
+        assert_eq!(GetForegroundWindow(), front);
+        let frames = fade.reveal();
+        eprintln!("{frames} desktop fade frames");
+        assert!(frames > 1);
+    }
+}
+
+impl Drop for DesktopFade {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.window);
+        }
+    }
+}
 pub fn present_settings(hwnd: HWND, pixels: &[Pixel], w: usize, h: usize) {
     let mut info = BITMAPINFO::default();
     info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -32,6 +153,7 @@ pub fn present_settings(hwnd: HWND, pixels: &[Pixel], w: usize, h: usize) {
     }
 }
 pub struct Surface {
+    backdrop: backdrop::Backdrop,
     pub size: (usize, usize),
     dc: HDC,
     bitmap: HBITMAP,
@@ -83,6 +205,7 @@ impl Surface {
                 return None;
             }
             Some(Self {
+                backdrop: Default::default(),
                 size: (w, h),
                 dc,
                 bitmap,
@@ -91,7 +214,13 @@ impl Surface {
             })
         }
     }
-    pub fn present(&mut self, app: &App, src: &[Pixel], scale: f32) -> bool {
+    pub fn present(
+        &mut self,
+        app: &App,
+        src: &[Pixel],
+        scale: f32,
+        panes: &mut [backdrop::Backdrop; 2],
+    ) -> bool {
         let hwnd = app.h;
         let (w, h) = self.size;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
@@ -111,7 +240,7 @@ impl Surface {
                     26.,
                     true,
                 );
-                bridge(dst, w, start, top, scale, progress);
+                bridge(dst, w, start, top, scale, progress, height);
             }
         }
         if app.reveal < 1. && app.shape.y > 0. {
@@ -131,6 +260,24 @@ impl Surface {
                 });
             }
         }
+        let rows = if height > 0. {
+            h
+        } else {
+            (app.shape.y.ceil() as usize).min(h)
+        };
+        let mut material = backdrop::Material::read(&app.state, false);
+        material.blur &= app.reveal > 0.;
+        let split = (app.shape.y.ceil() as usize).min(rows);
+        let island_top = (((COMPACT_HEIGHT + gap) * scale).round() as usize).clamp(split, rows);
+        panes[0].update(hwnd, material, &mut dst[..split * w], w, 0, app.reveal);
+        panes[1].update(
+            hwnd,
+            material,
+            &mut dst[island_top * w..rows * w],
+            w,
+            island_top,
+            app.reveal * progress,
+        );
         self.upload(hwnd, app.reveal)
     }
     pub fn search(
@@ -140,6 +287,7 @@ impl Surface {
         scale: f32,
         (top, height): (f32, f32),
         progress: f32,
+        material: backdrop::Material,
     ) -> bool {
         let (w, h) = self.size;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
@@ -159,7 +307,9 @@ impl Surface {
             launcher::RADIUS as f32,
             true,
         );
-        self.upload(hwnd, progress * 0.985)
+        self.backdrop
+            .update(hwnd, material, &mut dst[offset..], w, offset / w, progress);
+        self.upload(hwnd, progress)
     }
     fn upload(&self, hwnd: HWND, alpha: f32) -> bool {
         let (w, h) = self.size;
@@ -199,18 +349,49 @@ impl Surface {
         }
     }
 }
-fn bridge(dst: &mut [Pixel], w: usize, start: usize, top: usize, scale: f32, progress: f32) {
+pub fn liquid_width(width: f32, height: f32, progress: f32) -> f32 {
+    // The compositor removes a shoulder on each side, even on floating surfaces.
+    let shoulders = 2. * 14_f32.min(height * 0.43);
+    let drop = (1.45 * height + shoulders).min(width);
+    let t = ((progress - 0.06) / 0.84).clamp(0., 1.);
+    drop + (width - drop) * t * t * (3. - 2. * t)
+}
+
+pub fn island_opacity(progress: f32) -> f32 {
+    let t = ((progress - 0.72) / 0.28).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn bridge(
+    dst: &mut [Pixel],
+    w: usize,
+    start: usize,
+    top: usize,
+    scale: f32,
+    progress: f32,
+    height: f32,
+) {
     let neck = (1. - progress / 0.82).clamp(0., 1.);
     if neck == 0. {
         return;
     }
-    for y in start..top {
-        let t = 2. * (y as f32 + 0.5 - start as f32) / (top - start) as f32 - 1.;
-        let radius = ((52. * neck * neck + 16. * neck * t * t) * scale).min(w as f32 / 2.);
+    // When the gap closes, blend the upper half of the droplet into the notch.
+    let merge = ((0.42 - progress) / 0.26).clamp(0., 1.);
+    let depth = merge * height * scale * 0.5;
+    let end = (top + depth.ceil() as usize).min(dst.len() / w);
+    for y in start..end {
+        let dy = y as f32 + 0.5 - start as f32;
+        let t = 2. * dy / ((top - start) as f32 + depth).max(1.) - 1.;
+        let flare = (1. - dy / ((top - start) as f32 + depth).max(1.)).max(0.);
+        let radius = ((52. * neck * neck + 24. * neck * t * t)
+            .min(height * (0.62 + 0.48 * merge * flare * flare))
+            * scale)
+            .min((w / 2) as f32);
         for x in 0..radius.ceil() as usize {
             let alpha = ((radius - x as f32).clamp(0., 1.) * 255.) as u8;
             for i in [w / 2 + x, w / 2 - 1 - x] {
-                dst[y * w + i] = [0, 0, 0, alpha];
+                let pixel = &mut dst[y * w + i];
+                pixel[3] = pixel[3].max(alpha);
             }
         }
     }
@@ -297,12 +478,30 @@ fn premultiply(pixel: &mut Pixel, coverage: f32) {
 #[test]
 fn separation_clears_gap() {
     let mut pixels = vec![[0; 4]; 200 * 10];
-    bridge(&mut pixels, 200, 0, 8, 1., 0.4);
+    bridge(&mut pixels, 200, 0, 8, 1., 0.4, 40.);
     assert_eq!(pixels[4 * 200 + 100][3], 255);
     assert_eq!(pixels[4 * 200][3], 0);
     pixels.fill([0; 4]);
-    bridge(&mut pixels, 200, 0, 8, 1., 1.);
+    bridge(&mut pixels, 200, 0, 8, 1., 1., 100.);
     assert!(pixels.iter().all(|p| p[3] == 0));
+}
+
+#[test]
+fn island_contracts_to_a_drop() {
+    for (width, height) in [(612., 156.), (440., 75.), (440., 101.)] {
+        let mut last = 0.;
+        for n in 0..=100 {
+            let t = n as f32 / 100.;
+            let h = height * t;
+            let w = liquid_width(28. + (width - 28.) * t, h, t);
+            assert!(w >= last);
+            if h < 5. {
+                assert!(w <= 2.5 * h);
+            }
+            last = w;
+        }
+        assert_eq!(last, width);
+    }
 }
 
 #[test]

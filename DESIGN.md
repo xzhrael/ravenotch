@@ -8,7 +8,7 @@ Home anchors the week to a large local clock. The blue circle marks today and ea
 
 The black panel meets the top edge of the selected display. Concave shoulders flow into rounded lower corners. Embedded Inter Regular and SemiBold distinguish labels from headings. Related controls share a dark gray surface with inset dividers. The selected tab slides on a neutral track. Blue marks primary actions, while green switches indicate enabled settings. Icons are drawn in `src/icons.rs`. The palette and type scale live in `src/theme.rs`.
 
-Click the notch or press Ctrl+Alt+Space to open Home. Calendar and Focus use two columns. The expanded panel measures 612 logical pixels across and adjusts its height to the content, up to 460 logical pixels. Escape closes the current view. Settings controls whether the panel collapses on focus loss and hides over fullscreen apps. Honor Windows reduced motion and avoid continuous rendering. Previous and Next wrap through the visible pages in the same order as the tabs and two-column picker.
+Click the notch or press Ctrl+Alt+Space to open Home. Calendar and Focus use two columns. The expanded panel measures 612 logical pixels across and adjusts its height to the content, up to 460 logical pixels. Escape closes the current view. Settings controls whether the panel collapses on focus loss and hides over fullscreen apps. Honor Windows reduced motion and avoid continuous rendering. The arrow keys wrap through the visible groups in the same order as the icons.
 
 Use [Meet Notch](https://www.youtube.com/watch?v=evf-Ct_pw5A) as a reference for compact playback and focus. At rest the notch shows the local 24-hour clock and date, refreshed at minute boundaries. During playback the title stays between the cover and blue playback bars. The focus countdown takes the place of the bars when active. On expansion the surface grows from the top and reveals content. On collapse the outgoing content fades upward before the compact view returns.
 
@@ -16,13 +16,17 @@ The opening spring uses a 0.37 s response and 0.84 damping ratio; closing uses 0
 
 The resting height stays at 34 logical pixels across all activities. Attached mode reserves two additional physical pixels. Floating mode leaves eight points above the compact panel and four physical pixels less below it to bring maximized windows closer. Its 27-point outer radius follows the 16-point inner cards with an 11-point inset. The expanded panel overlays the desktop without resizing other windows.
 
-The navigation row keeps seven destinations visible. Planner, System and Library use an underlined second row to switch between related features without leaving their group. The gear and tray open one independent Settings window. Its sidebar separates app-wide preferences from feature controls and data permissions. Appearance and Compact view show the idle panel so users can check their changes during playback.
+The primary reference for Home and Settings is [Notch Hub](https://www.youtube.com/watch?v=77Gfr0X4U4M). Home gives playback the largest card and places four compact widgets on its right. The clock layout remains available in Settings. A white selection follows the centered navigation icons, with the page title on the left and the tray and Settings on the right. Planner, System and Library use a second row to switch between related features. Settings uses a near-black sidebar with a section filter and monochrome icons.
 
-Search sits about two centimeters above the selected monitor's midpoint, leaving space for results below the query. The larger Inter input leads the eye. A fine rim separates the charcoal surface from dark windows. App icons help distinguish similar names, while a single blue highlight follows the result Enter will open. The reveal spring retains velocity when the shortcut reverses direction. Reduced motion skips the transition.
+Search sits about two centimeters above the selected monitor's midpoint, leaving space for results below the query. The borderless surface defaults to opaque black. Search and the notch have separate transparency and blur controls. App icons help distinguish similar names, while a single blue highlight follows the result Enter will open. The reveal spring retains velocity when the shortcut reverses direction. Reduced motion skips the transition.
+
+Each panel uses a single Windows Composition backdrop clipped to its visible outline. Search drives backdrop opacity and foreground opacity with the same spring. Check both directions over a grid: lines should stay aligned across the boundary and the background should return to its original appearance as Search closes.
+
+Wallpaper shares the notification spring to keep the notch stationary during selection. Two rows of six landscape thumbnails fit the panel width. A blue outline marks the keyboard selection, and the chosen image expands toward the center to confirm the change while Windows updates the desktop.
 
 Media gives 35 percent of the available width to playback and 65 percent to lyrics. System > Taskbar uses one horizontal row of window icons with a shared caption for the hovered or focused window. The chevron next to Settings opens a compact tray grid over the current page so users keep their place.
 
-Notification previews use a second spring below the compact panel. A narrowing black connection stretches between the two surfaces, then clears to leave an eight-point transparent gap. The top panel keeps its normal size and content. Reduced motion skips the separation.
+Notification previews use a second spring below the compact panel. A narrowing black connection stretches between the two surfaces, then clears to leave an eight-point transparent gap. During collapse, the connection widens and the remaining width follows the height so the island returns to the notch as a drop. Text fades before the surface becomes too narrow to read. Reduced motion skips the separation.
 
 ## Acceptance criteria
 

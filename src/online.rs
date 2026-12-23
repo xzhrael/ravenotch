@@ -972,7 +972,7 @@ impl App {
         }
     }
 
-    fn transport(&self, ui: &mut Ui) {
+    pub fn transport(&self, ui: &mut Ui) {
         let playing_now = self.track.playing;
         for (i, (icon, label, cmd)) in [
             (Icon::Previous, "Previous track", Command::Previous),
@@ -989,7 +989,7 @@ impl App {
             let b = ui
                 .add_enabled_ui(self.track.controls[i], |ui| {
                     if i == 1 {
-                        widgets::round_button(ui, icon, label, 48., BLUE_FILL, TEXT)
+                        widgets::round_button(ui, icon, label, 48., TEXT, BG)
                     } else {
                         widgets::icon_button(ui, icon, label, 42.)
                     }

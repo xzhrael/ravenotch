@@ -376,10 +376,6 @@ fn segment_widths(ctx: &Context, labels: &[&str], padding: f32) -> Vec<f32> {
         .collect()
 }
 
-pub fn tab_width(ctx: &Context, labels: &[&str]) -> f32 {
-    segment_widths(ctx, labels, 13.).iter().sum::<f32>() + 4.
-}
-
 /// Segmented control with a sliding selected pill. Returns the newly selected index.
 pub fn segmented(
     ui: &mut Ui,
@@ -874,6 +870,17 @@ pub fn check(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
 
 /// Thin capsule slider. Inspect `.changed()`, `.dragged()` and `.drag_stopped()`.
 pub fn slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width: f32) -> Response {
+    slider_tinted(ui, value, min, max, width, ACCENT)
+}
+
+pub fn slider_tinted(
+    ui: &mut Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    width: f32,
+    tint: Color32,
+) -> Response {
     let ctx = ui.ctx().clone();
     let enabled = ui.is_enabled();
     let (rect, mut resp) = ui.allocate_exact_size(
@@ -954,7 +961,7 @@ pub fn slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width: f32) -> R
                 .expand2(vec2(0., 0.5)),
             CornerRadius::same(3),
             if enabled {
-                ACCENT
+                tint
             } else {
                 Color32::from_rgb(52, 70, 92)
             },
