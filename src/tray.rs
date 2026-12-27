@@ -215,9 +215,19 @@ pub struct Dropdown {
     pending: Option<Receiver<Option<Vec<Item<ColorImage>>>>>,
     icons: Vec<Item<TextureHandle>>,
     failed: bool,
+    menu_requested: Option<Instant>,
 }
 impl Dropdown {
+    pub fn cancel_handoff(&mut self) {
+        self.menu_requested = None;
+    }
+    pub fn take_menu_focus(&mut self) -> bool {
+        self.menu_requested
+            .take()
+            .is_some_and(|start| start.elapsed() < Duration::from_secs(3) || native::menu_active())
+    }
     pub fn refresh(&mut self, ctx: &Context) {
+        self.menu_requested = None;
         let (tx, rx) = channel();
         self.pending = Some(rx);
         let ctx = ctx.clone();
@@ -227,6 +237,9 @@ impl Dropdown {
         });
     }
     pub fn show(&mut self, ctx: &Context, button: &Response, open: &mut bool, owner: HWND) -> bool {
+        if !*open || ctx.input(|i| i.pointer.any_pressed()) {
+            self.menu_requested = None;
+        }
         if let Some(items) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.pending = None;
             self.icons.clear();
@@ -283,9 +296,15 @@ impl Dropdown {
                 ui.set_opacity(t);
                 Frame::NONE
                     .fill(MENU)
-                    .corner_radius(12)
+                    .corner_radius(RADIUS_CARD)
                     .inner_margin(6)
-                    .stroke(Stroke::new(1_f32, TRACK))
+                    .stroke(Stroke::new(1_f32, Color32::from_white_alpha(28)))
+                    .shadow(Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(140),
+                    })
                     .show(ui, |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -334,9 +353,12 @@ impl Dropdown {
                                                     Vec2::splat(size),
                                                 ),
                                             );
-                                            if *open && (r.clicked() || r.secondary_clicked()) {
-                                                settings =
-                                                    item.action(owner, r.secondary_clicked());
+                                            if *open && r.secondary_clicked() {
+                                                self.menu_requested = Some(Instant::now());
+                                                item.action(owner, true);
+                                                ctx.request_repaint();
+                                            } else if *open && r.clicked() {
+                                                settings = item.action(owner, false);
                                                 *open = false;
                                                 ctx.request_repaint();
                                             }
@@ -347,12 +369,24 @@ impl Dropdown {
                         }
                     });
             });
-        if area.response.clicked_elsewhere() && !button.clicked() {
+        if area.response.clicked_elsewhere() && !button.clicked() && self.menu_requested.is_none() {
             *open = false;
             ctx.request_repaint();
         }
         settings
     }
+}
+
+#[test]
+fn context_menu_consumes_only_its_own_focus_loss() {
+    let mut tray = Dropdown::default();
+    assert!(!tray.take_menu_focus());
+    tray.menu_requested = Some(Instant::now());
+    assert!(tray.take_menu_focus());
+    assert!(!tray.take_menu_focus());
+    tray.menu_requested = Some(Instant::now());
+    tray.cancel_handoff();
+    assert!(!tray.take_menu_focus());
 }
 impl Item<TextureHandle> {
     fn action(&self, owner: HWND, menu: bool) -> bool {

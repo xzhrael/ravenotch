@@ -73,6 +73,61 @@ fn bands(pixels: &[[u8; 4]], w: usize) -> Vec<[i32; 4]> {
 pub struct Backdrop(Option<Pane>);
 
 impl Backdrop {
+    pub fn dock(
+        &mut self,
+        window: HWND,
+        bar: Option<Rect>,
+        scale: f32,
+        width: usize,
+        height: usize,
+    ) {
+        let Some(rect) = bar else {
+            self.0 = None;
+            return;
+        };
+        let top = (rect.top() * scale).round() as usize;
+        let bottom = ((rect.bottom() * scale).round() as usize).min(height);
+        let radius = 20. * scale;
+        let mut region: Vec<[i32; 4]> = Vec::new();
+        for y in top..bottom {
+            let cy = y as f32 + 0.5;
+            let d = (radius - (cy - rect.top() * scale).min(rect.bottom() * scale - cy))
+                .clamp(0., radius);
+            let x = (rect.left() * scale + radius - (radius * radius - d * d).sqrt())
+                .round()
+                .max(0.) as i32;
+            if let Some(last) = region.last_mut().filter(|r| r[0] == x) {
+                last[3] += 1;
+            } else {
+                region.push([x, (y - top) as i32, width as i32 - 2 * x, 1]);
+            }
+        }
+        self.show(window, width, bottom.saturating_sub(top), top, 1., region);
+    }
+    fn show(
+        &mut self,
+        window: HWND,
+        width: usize,
+        height: usize,
+        offset: usize,
+        opacity: f32,
+        region: Vec<[i32; 4]>,
+    ) {
+        if region.is_empty() {
+            self.0 = None;
+            return;
+        }
+        if self.0.is_none() {
+            self.0 = Pane::new(unsafe { GetWindow(window, GW_OWNER) });
+        }
+        if self
+            .0
+            .as_mut()
+            .is_some_and(|pane| !pane.place(window, width, height, offset, opacity, region))
+        {
+            self.0 = None;
+        }
+    }
     pub fn update(
         &mut self,
         window: HWND,
@@ -84,14 +139,14 @@ impl Backdrop {
     ) {
         let opacity = opacity.clamp(0., 1.);
         if material.blur && opacity > 0.02 && !pixels.is_empty() {
-            if self.0.is_none() {
-                self.0 = Pane::new();
-            }
-            if let Some(pane) = &mut self.0 {
-                if !pane.place(window, width, pixels, offset, opacity) {
-                    self.0 = None;
-                }
-            }
+            self.show(
+                window,
+                width,
+                pixels.len() / width,
+                offset,
+                opacity,
+                bands(pixels, width),
+            );
         } else {
             self.0 = None;
         }
@@ -118,7 +173,7 @@ struct Pane {
 }
 
 impl Pane {
-    fn new() -> Option<Self> {
+    fn new(owner: HWND) -> Option<Self> {
         let compositor = COMPOSITOR.with(Clone::clone)?;
         let interop = compositor.cast::<ICompositorDesktopInterop>().ok()?;
         let sprite = compositor.CreateSpriteVisual().ok()?;
@@ -135,7 +190,7 @@ impl Pane {
                 0,
                 1,
                 1,
-                std::ptr::null_mut(),
+                owner,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null(),
@@ -175,17 +230,17 @@ impl Pane {
         &mut self,
         window: HWND,
         width: usize,
-        pixels: &[[u8; 4]],
+        height: usize,
         offset: usize,
         opacity: f32,
+        rects: Vec<[i32; 4]>,
     ) -> bool {
         let mut parent = RECT::default();
-        let rects = bands(pixels, width);
         if rects.is_empty() || unsafe { GetWindowRect(window, &mut parent) } == 0 {
             return false;
         }
         let w = width as i32;
-        let h = (pixels.len() / width) as i32;
+        let h = height as i32;
         let bounds = [parent.left, parent.top + offset as i32, w, h];
         if self.sprite.SetOpacity(opacity).is_err() {
             return false;

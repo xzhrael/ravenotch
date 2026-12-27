@@ -369,7 +369,7 @@ impl Taskbar {
         }
     }
 }
-fn window_icon(h: HWND) -> Option<ColorImage> {
+pub(super) fn window_icon(h: HWND) -> Option<ColorImage> {
     use windows_sys::Win32::{System::Threading::*, UI::Shell::ExtractIconExW};
     unsafe {
         for (size, attr) in [(ICON_BIG, GCLP_HICON), (ICON_SMALL2, GCLP_HICONSM)] {

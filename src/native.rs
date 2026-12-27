@@ -77,6 +77,7 @@ pub fn drag_file(h: HWND, path: &std::path::Path) -> windows::core::Result<()> {
 }
 static EVENTS: Mutex<Option<(Sender<Event>, Context)>> = Mutex::new(None);
 const TRAY: u32 = WM_APP + 45;
+const NOTCH_MENU: usize = 2;
 const WORK_AREA: u32 = WM_APP + 46;
 static REPOSITION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 unsafe extern "system" fn bar_proc(
@@ -99,6 +100,22 @@ pub struct WorkArea {
     registered: bool,
 }
 impl WorkArea {
+    pub fn release(&mut self) -> bool {
+        if !self.registered {
+            return true;
+        }
+        let mut data = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            ..Default::default()
+        };
+        if unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) } == 0 {
+            return false;
+        }
+        self.registered = false;
+        self.invalidate();
+        true
+    }
     pub fn reserve(&mut self, d: &Display, height: i32) -> bool {
         unsafe {
             let dirty = REPOSITION.swap(false, std::sync::atomic::Ordering::Relaxed);
@@ -165,15 +182,8 @@ impl WorkArea {
 }
 impl Drop for WorkArea {
     fn drop(&mut self) {
+        self.release();
         unsafe {
-            if self.registered {
-                let mut data = APPBARDATA {
-                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                    hWnd: self.hwnd,
-                    ..Default::default()
-                };
-                SHAppBarMessage(ABM_REMOVE, &mut data);
-            }
             if !self.hwnd.is_null() {
                 DestroyWindow(self.hwnd);
             }
@@ -259,7 +269,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize, _: usize, 
                 1 => emit(Event::Open),
                 2 => emit(Event::Settings),
                 3 => emit(Event::Quit),
-                _ => emit(Event::Dismiss),
+                _ if w != NOTCH_MENU => emit(Event::Dismiss),
+                _ => {}
             }
         }
         WM_DESTROY => {
@@ -368,7 +379,17 @@ pub fn wallpaper_key(h: HWND) -> bool {
 }
 pub fn tray_menu(h: HWND) {
     unsafe {
-        PostMessageW(h, TRAY, 1, WM_RBUTTONUP as isize);
+        PostMessageW(h, TRAY, NOTCH_MENU, WM_RBUTTONUP as isize);
+    }
+}
+pub fn menu_active() -> bool {
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetGUIThreadInfo(0, &mut info) != 0
+            && info.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) != 0
     }
 }
 pub fn tray_unavailable() {
@@ -596,7 +617,9 @@ pub fn fullscreen(h: HWND, r: RECT) -> bool {
         ) {
             return 1;
         }
-        if covers(b, r) {
+        let maximized =
+            IsZoomed(fg) != 0 && GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+        if covers(b, r) && !maximized {
             let mut client = RECT::default();
             let mut origin = POINT::default();
             if GetClientRect(fg, &mut client) != 0 && ClientToScreen(fg, &mut origin) != 0 {

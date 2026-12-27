@@ -105,15 +105,24 @@ impl Panel {
     ) -> ([f32; 4], bool) {
         let previous = self.last.replace(now);
         let mut moving = false;
-        for ((axis, target), epsilon) in self
+        for (i, ((axis, target), epsilon)) in self
             .axes
             .iter_mut()
             .zip(targets)
             .zip([0.05, 0.05, 0.01, 0.001])
+            .enumerate()
         {
             if let Some(last) = previous {
                 // Time before the input belongs to the previous destination.
-                axis.advance(now.duration_since(last).as_secs_f64(), self.opening);
+                let dt = now.duration_since(last).as_secs_f64();
+                match (i, self.opening) {
+                    (0, true) => axis.step(dt, 0.29, 0.92),
+                    (1, true) => axis.step(dt, 0.41, 0.76),
+                    (2, true) => axis.step(dt, 0.32, 0.68),
+                    (0, false) => axis.step(dt, 0.34, 0.91),
+                    (1, false) => axis.step(dt, 0.26, 1.),
+                    _ => axis.advance(dt, self.opening),
+                }
             }
             axis.target = target.into();
             if !motion
@@ -138,6 +147,21 @@ mod tests {
     use std::time::Duration;
     const MINI: [f32; 4] = [166., 34., 20., 0.];
     const FULL: [f32; 4] = [558., 450., 32., 1.];
+
+    #[test]
+    fn expansion_leads_with_width_and_collapses_height_first() {
+        let mut panel = Panel::default();
+        let now = Instant::now();
+        panel.sample(now, MINI, false, true);
+        panel.sample(now, FULL, true, true);
+        let (v, _) = panel.sample(now + Duration::from_millis(80), FULL, true, true);
+        let fraction = |v: [f32; 4], i: usize| (v[i] - MINI[i]) / (FULL[i] - MINI[i]);
+        assert!(fraction(v, 0) > fraction(v, 1));
+        let end = now + Duration::from_secs(1);
+        panel.sample(end, MINI, false, true);
+        let (v, _) = panel.sample(end + Duration::from_millis(80), MINI, false, true);
+        assert!(fraction(v, 1) < fraction(v, 0));
+    }
 
     #[test]
     fn visibility_reverses_without_jumping() {

@@ -163,11 +163,25 @@ pub struct Surface {
 }
 impl Surface {
     pub fn icon(icon: HICON) -> Option<ColorImage> {
-        let buf = Self::new(40, 40)?;
+        Self::sized_icon(icon, 40)
+    }
+    pub fn sized_icon(icon: HICON, size: usize) -> Option<ColorImage> {
+        let buf = Self::new(size, size)?;
         unsafe {
-            let pixels = std::slice::from_raw_parts_mut(buf.bits, 1600);
+            let pixels = std::slice::from_raw_parts_mut(buf.bits, size * size);
             pixels.fill([0; 4]);
-            if DrawIconEx(buf.dc, 0, 0, icon, 40, 40, 0, null_mut(), DI_NORMAL) == 0 {
+            if DrawIconEx(
+                buf.dc,
+                0,
+                0,
+                icon,
+                size as i32,
+                size as i32,
+                0,
+                null_mut(),
+                DI_NORMAL,
+            ) == 0
+            {
                 return None;
             }
             GdiFlush();
@@ -178,7 +192,7 @@ impl Surface {
                     [r, g, b, if opaque && (r | g | b) != 0 { 255 } else { a }]
                 })
                 .collect();
-            Some(ColorImage::from_rgba_premultiplied([40, 40], &data))
+            Some(ColorImage::from_rgba_premultiplied([size, size], &data))
         }
     }
     pub fn new(w: usize, h: usize) -> Option<Self> {
@@ -215,6 +229,22 @@ impl Surface {
                 bits: bits.cast(),
             })
         }
+    }
+    pub fn dock(
+        &mut self,
+        hwnd: HWND,
+        pixels: &[Pixel],
+        blur_rect: Option<Rect>,
+        scale: f32,
+    ) -> bool {
+        let (w, h) = self.size;
+        if pixels.len() != w * h {
+            return false;
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
+        dst.copy_from_slice(pixels);
+        self.backdrop.dock(hwnd, blur_rect, scale, w, h);
+        self.upload(hwnd, 1.)
     }
     pub fn present(
         &mut self,
@@ -261,6 +291,28 @@ impl Surface {
                 bridge(dst, w, start, top, scale, progress, height);
             }
         }
+        if let Some(pill) = app.usage_rect(w as f32 / scale, scale) {
+            let center = pill.center().to_vec2() * scale;
+            let radius = pill.height() * scale * 0.5;
+            for y in 0..rows.min(src.len() / w) {
+                let dy = y as f32 + 0.5 - center.y;
+                if dy.abs() > radius + 0.5 {
+                    continue;
+                }
+                for x in
+                    (pill.left() * scale) as usize..((pill.right() * scale).ceil() as usize).min(w)
+                {
+                    let dx = x as f32 + 0.5 - center.x;
+                    let alpha = (radius + 0.5 - dx.hypot(dy)).clamp(0., 1.);
+                    if alpha == 0. {
+                        continue;
+                    }
+                    let i = y * w + x;
+                    dst[i] = src[i];
+                    premultiply(&mut dst[i], alpha);
+                }
+            }
+        }
         if app.reveal < 1. && app.shape.y > 0. {
             let shift = (1. - app.reveal) * 12. * scale;
             let offset = shift.floor() as usize * w;
@@ -274,6 +326,8 @@ impl Surface {
             }
         }
         let mut material = backdrop::Material::read(&app.state, false);
+        material.transparency = (material.transparency as f32 * (1. - app.opacity)).round() as u8;
+        material.blur &= material.transparency > 0;
         material.blur &= app.reveal > 0.;
         let split = (app.shape.y.ceil() as usize).min(rows);
         let island_top = (((COMPACT_HEIGHT + gap) * scale).round() as usize).clamp(split, rows);
@@ -437,6 +491,10 @@ impl Drop for Surface {
         }
     }
 }
+pub(super) fn shoulder(height: f32, scale: f32) -> f32 {
+    (14. * scale).min(height * 0.43)
+}
+
 fn composite(
     dst: &mut [Pixel],
     src: &[Pixel],
@@ -447,7 +505,7 @@ fn composite(
     floating: bool,
 ) {
     let height = shape.y;
-    let shoulder = (14. * scale).min(height * 0.43);
+    let shoulder = shoulder(height, scale);
     let radius = (radius * scale).min(height - shoulder);
     let left = ((width as f32 - shape.x) * 0.5).max(if floating { -shoulder } else { 0. });
     let inset = |y: f32| {

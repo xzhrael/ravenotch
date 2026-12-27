@@ -103,7 +103,7 @@ pub fn button(ui: &mut Ui, text: &str, kind: Kind) -> Response {
                 p.rect_filled(paint, radius, fill);
             }
             Kind::Secondary => {
-                p.rect_filled(paint, radius, mix(CARD_HI, TRACK, hover));
+                p.rect_filled(paint, radius, mix(CARD_HI, TRACK, hover * 0.7));
             }
             Kind::Tinted => {
                 p.rect_filled(paint, radius, mix(TINT, TINT_HOVER, hover));
@@ -112,7 +112,7 @@ pub fn button(ui: &mut Ui, text: &str, kind: Kind) -> Response {
                 if hover > 0.01 {
                     p.rect_filled(
                         rect,
-                        CornerRadius::same(8),
+                        CornerRadius::same(RADIUS_BUTTON),
                         Color32::from_white_alpha((hover * 20.) as u8),
                     );
                 }
@@ -131,7 +131,7 @@ pub fn button(ui: &mut Ui, text: &str, kind: Kind) -> Response {
                 } else if hover > 0.01 {
                     p.rect_filled(
                         rect,
-                        CornerRadius::same(8),
+                        CornerRadius::same(RADIUS_BUTTON),
                         Color32::from_rgba_unmultiplied(255, 69, 58, (hover * 24.) as u8),
                     );
                 }
@@ -141,10 +141,10 @@ pub fn button(ui: &mut Ui, text: &str, kind: Kind) -> Response {
         match kind {
             Kind::Plain | Kind::DestructivePlain => {}
             Kind::Tinted => {
-                p.rect_filled(paint, radius, Color32::from_rgb(18, 30, 44));
+                p.rect_filled(paint, radius, TINT);
             }
             _ => {
-                p.rect_filled(paint, radius, Color32::from_rgb(38, 38, 42));
+                p.rect_filled(paint, radius, Color32::from_rgb(44, 44, 48));
             }
         }
     }
@@ -180,9 +180,15 @@ pub fn icon_button_state(
     let resp = icon_button_colored(ui, which, label, diameter, TEXT);
     if active {
         let p = ui.painter().clone();
-        let r = Rect::from_center_size(resp.rect.center(), Vec2::splat(diameter - 2.));
-        p.rect_filled(r, CornerRadius::same((diameter * 0.5) as u8), CARD);
-        icons::draw(&p, which, resp.rect.center(), diameter * 0.56, TEXT);
+        let r = Rect::from_center_size(resp.rect.center(), vec2(diameter - 2., diameter - 4.));
+        p.rect_filled(r, 6, CARD_HI);
+        icons::draw(
+            &p,
+            which,
+            resp.rect.center(),
+            (diameter * 0.64).round(),
+            TEXT,
+        );
     }
     resp
 }
@@ -219,16 +225,12 @@ pub fn icon_button_colored(
     let pressed = enabled && resp.is_pointer_button_down_on();
     let fill = ((hover * 26.) + if pressed { 22. } else { 0. }).min(48.) as u8;
     if fill > 0 {
-        p.rect_filled(
-            rect,
-            CornerRadius::same((diameter * 0.5) as u8),
-            Color32::from_white_alpha(fill),
-        );
+        p.rect_filled(rect.shrink(1.), 6, Color32::from_white_alpha(fill));
     }
     if resp.has_focus() {
         p.rect_stroke(
-            rect,
-            CornerRadius::same((diameter * 0.5) as u8),
+            rect.shrink(1.),
+            6,
             Stroke::new(2_f32, ACCENT),
             StrokeKind::Inside,
         );
@@ -240,7 +242,7 @@ pub fn icon_button_colored(
     } else {
         color
     };
-    icons::draw(&p, which, rect.center(), diameter * 0.56, tint);
+    icons::draw(&p, which, rect.center(), (diameter * 0.64).round(), tint);
     let name = label.to_owned();
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &name));
     resp
@@ -334,30 +336,24 @@ pub fn chip(ui: &mut Ui, text: &str, active: bool) -> Response {
     });
     let p = ui.painter().clone();
     let hover = tween(&ctx, resp.id.with("hover"), resp.hovered() && enabled, 0.12);
-    let radius = CornerRadius::same(9);
+    let radius = CornerRadius::same(RADIUS_BUTTON);
     let bg = if !enabled {
-        Color32::from_rgb(36, 36, 40)
+        Color32::from_rgb(40, 40, 44)
     } else if active {
-        mix(TINT, TINT_HOVER, hover)
+        mix(BLUE_FILL, BLUE_HOVER, hover)
     } else {
-        mix(CARD, CARD_HI, hover)
+        mix(CARD_HI, TRACK, hover)
     };
     p.rect_filled(rect, radius, bg);
     if resp.has_focus() {
         p.rect_stroke(
-            rect.expand(2.),
-            CornerRadius::same(11),
+            rect.expand(1.5),
+            CornerRadius::same(RADIUS_BUTTON + 1),
             Stroke::new(2_f32, ACCENT),
             StrokeKind::Inside,
         );
     }
-    let color = if !enabled {
-        TEXT_3
-    } else if active {
-        ACCENT_TEXT
-    } else {
-        TEXT
-    };
+    let color = if !enabled { TEXT_3 } else { TEXT };
     let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), semi(12.5), color));
     p.galley(rect.center() - galley.size() * 0.5, galley, color);
     let name = text.to_owned();
@@ -383,7 +379,7 @@ pub fn segmented(
     labels: &[&str],
     selected: &mut usize,
 ) -> Option<usize> {
-    segments(ui, id, labels, selected, 22., 9)
+    segments(ui, id, labels, selected, 22., 7)
 }
 
 pub fn segments(
@@ -396,12 +392,18 @@ pub fn segments(
 ) -> Option<usize> {
     let ctx = ui.ctx().clone();
     let font = semi(12.5);
-    let height = 32.;
+    let height = 28.;
     let widths = segment_widths(&ctx, labels, padding);
     let total: f32 = widths.iter().sum::<f32>() + 4.;
     let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     let p = ui.painter().clone();
     p.rect_filled(rect, CornerRadius::same(radius), CARD);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(radius),
+        Stroke::new(1_f32, Color32::from_white_alpha(12)),
+        StrokeKind::Inside,
+    );
     let mut rects = Vec::with_capacity(labels.len());
     let mut x = rect.left() + 2.;
     for w in &widths {
@@ -422,19 +424,29 @@ pub fn segments(
     let pw = crate::spring::track(&ctx, id.with("pill-w"), target.width());
     let pill = Rect::from_min_size(pos2(px, target.top()), vec2(pw, target.height()));
     let pill = pill.intersect(rect.shrink(2.));
+    p.rect_filled(
+        pill.translate(vec2(0., 1.)),
+        CornerRadius::same(radius - 2),
+        Color32::from_black_alpha(55),
+    );
     p.rect_filled(pill, CornerRadius::same(radius - 2), TRACK);
     let mut changed = None;
     for (i, label) in labels.iter().enumerate() {
         let r = ui.interact(rects[i], id.with(("segment", i)), Sense::click());
         let r = r.on_hover_cursor(CursorIcon::PointingHand);
         let active = i == sel;
-        let halo = r.hovered() && !active;
+        let halo = tween(&ctx, r.id.with("hover"), r.hovered() && !active, 0.1);
+        if halo > 0.01 {
+            p.rect_filled(
+                rects[i].shrink(1.),
+                CornerRadius::same(radius - 2),
+                Color32::from_white_alpha((halo * 16.) as u8),
+            );
+        }
         let color = if active {
             TEXT
-        } else if halo {
-            Color32::from_rgb(210, 210, 216)
         } else {
-            TEXT_2
+            mix(TEXT_2, TEXT, halo)
         };
         let galley = ctx.fonts_mut(|f| f.layout_no_wrap((*label).to_owned(), font.clone(), color));
         p.galley(rects[i].center() - galley.size() * 0.5, galley, color);
@@ -473,14 +485,14 @@ pub fn option(ui: &mut Ui, text: &str, selected: bool) -> bool {
     if hover > 0.01 {
         p.rect_filled(
             rect,
-            CornerRadius::same(7),
+            CornerRadius::same(RADIUS_BUTTON),
             Color32::from_white_alpha((hover * 18.) as u8),
         );
     }
     if resp.has_focus() {
         p.rect_stroke(
             rect,
-            CornerRadius::same(7),
+            CornerRadius::same(RADIUS_BUTTON),
             Stroke::new(2_f32, ACCENT),
             StrokeKind::Inside,
         );
@@ -513,14 +525,14 @@ pub fn option(ui: &mut Ui, text: &str, selected: bool) -> bool {
 fn popup_frame() -> Frame {
     Frame::new()
         .fill(MENU)
-        .corner_radius(12)
-        .inner_margin(Margin::same(4))
-        .stroke(Stroke::new(1_f32, Color32::from_white_alpha(24)))
+        .corner_radius(RADIUS_CARD)
+        .inner_margin(Margin::same(5))
+        .stroke(Stroke::new(1_f32, Color32::from_white_alpha(28)))
         .shadow(Shadow {
             offset: [0, 8],
-            blur: 20,
+            blur: 24,
             spread: 0,
-            color: Color32::from_black_alpha(150),
+            color: Color32::from_black_alpha(140),
         })
 }
 
@@ -531,6 +543,18 @@ pub fn select(
     width: f32,
     preview: &str,
     count: usize,
+    options: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    select_list(ui, id, width, preview, count, false, options)
+}
+
+pub fn select_list(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    width: f32,
+    preview: &str,
+    count: usize,
+    down: bool,
     options: impl FnOnce(&mut Ui) -> bool,
 ) -> bool {
     let ctx = ui.ctx().clone();
@@ -547,15 +571,21 @@ pub fn select(
     resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let p = ui.painter().clone();
     let hover = tween(&ctx, id.with("hover"), resp.hovered(), 0.12);
-    p.rect_filled(rect, CornerRadius::same(10), mix(CARD, CARD_HI, hover));
-    if resp.has_focus() {
-        p.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            Stroke::new(2_f32, ACCENT),
-            StrokeKind::Inside,
-        );
-    }
+    let radius = CornerRadius::same(RADIUS_BUTTON);
+    p.rect_filled(rect, radius, mix(CARD_HI, TRACK, hover * 0.7));
+    p.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(
+            if resp.has_focus() { 1.5_f32 } else { 1_f32 },
+            if resp.has_focus() {
+                ACCENT
+            } else {
+                Color32::from_white_alpha(16)
+            },
+        ),
+        StrokeKind::Inside,
+    );
     let galley = fitted(&p, preview, regular(13.5), TEXT, width - 36.);
     p.galley(
         pos2(rect.left() + 11., rect.center().y - galley.size().y * 0.5),
@@ -580,13 +610,17 @@ pub fn select(
     let mut chosen = false;
     if open {
         let bounds = ui.clip_rect();
-        let above = rect.top() - bounds.top() > bounds.bottom() - rect.bottom();
+        let above = !down && rect.top() - bounds.top() > bounds.bottom() - rect.bottom();
         let height = if above {
             rect.top() - bounds.top()
         } else {
             bounds.bottom() - rect.bottom()
         };
-        let list_height = (height - 18.).clamp(30., 186.).min(30. * count as f32);
+        let list_height = if down {
+            30. * count.min(3) as f32
+        } else {
+            (height - 18.).clamp(30., 186.).min(30. * count as f32)
+        };
         let y = if above {
             rect.top() - list_height - 16.
         } else {
@@ -599,7 +633,11 @@ pub fn select(
             .show(&ctx, |ui| {
                 popup_frame()
                     .show(ui, |ui| {
-                        ui.set_width((width - 8.).max(80.));
+                        ui.set_width(if down {
+                            (width - 12.).max(80.)
+                        } else {
+                            (width - 8.).max(80.)
+                        });
                         ui.spacing_mut().item_spacing.y = 0.;
                         ScrollArea::vertical()
                             .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -628,6 +666,9 @@ pub fn select(
         }
     }
     if open {
+        if down {
+            ui.add_space(18. + 30. * count.min(3) as f32);
+        }
         ui.memory_mut(|m| m.data.insert_temp(key, id));
     } else if ui.memory(|m| m.data.get_temp::<Id>(key)) == Some(id) {
         ui.memory_mut(|m| m.data.insert_temp(key, Id::NULL));
@@ -647,17 +688,13 @@ pub fn field(
     let focused = ui.memory(|m| m.has_focus(id));
     let (rect, _) = ui.allocate_exact_size(vec2(width, 36.), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rect, CornerRadius::same(10), CARD);
+    p.rect_filled(rect, CornerRadius::same(RADIUS_BUTTON), FIELD);
     p.rect_stroke(
         rect,
-        CornerRadius::same(10),
+        CornerRadius::same(RADIUS_BUTTON),
         Stroke::new(
-            if focused { 1.6_f32 } else { 1.0_f32 },
-            if focused {
-                ACCENT
-            } else {
-                Color32::from_rgb(58, 58, 60)
-            },
+            if focused { 1.5_f32 } else { 1.0_f32 },
+            if focused { ACCENT } else { SEPARATOR },
         ),
         StrokeKind::Inside,
     );
@@ -696,21 +733,17 @@ pub fn text_area(
     let height = 24. + rows as f32 * 20.;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(rect, CornerRadius::same(14), CARD);
+    p.rect_filled(rect, CornerRadius::same(RADIUS_BUTTON), FIELD);
     p.rect_stroke(
         rect,
-        CornerRadius::same(14),
+        CornerRadius::same(RADIUS_BUTTON),
         Stroke::new(
-            if focused { 1.6_f32 } else { 1.0_f32 },
-            if focused {
-                ACCENT
-            } else {
-                Color32::from_rgb(54, 54, 56)
-            },
+            if focused { 1.5_f32 } else { 1.0_f32 },
+            if focused { ACCENT } else { SEPARATOR },
         ),
         StrokeKind::Inside,
     );
-    let inner = rect.shrink2(vec2(13., 10.));
+    let inner = rect.shrink2(vec2(12., 9.));
     let hint = RichText::new(hint.to_owned())
         .font(regular(14.))
         .color(TEXT_3);
@@ -764,17 +797,17 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     let track = rect.shrink2(vec2(1., 2.));
     let fill = if !enabled {
         mix(
-            Color32::from_rgb(44, 44, 46),
-            Color32::from_rgb(28, 58, 94),
+            Color32::from_rgb(50, 50, 54),
+            Color32::from_rgb(38, 94, 150),
             t,
         )
     } else {
-        mix(TRACK, GREEN, t)
+        mix(SWITCH_OFF, ACCENT, t)
     };
     p.rect_filled(track, CornerRadius::same(12), fill);
     if resp.has_focus() {
         p.rect_stroke(
-            rect.expand(1.),
+            rect.expand(1.5),
             CornerRadius::same(15),
             Stroke::new(2_f32, ACCENT),
             StrokeKind::Inside,
@@ -831,7 +864,12 @@ pub fn check(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
         p.circle_filled(
             center,
             r + 0.5,
-            Color32::from_rgba_unmultiplied(10, 132, 255, (t * 255.) as u8),
+            Color32::from_rgba_unmultiplied(
+                BLUE_FILL.r(),
+                BLUE_FILL.g(),
+                BLUE_FILL.b(),
+                (t * 255.) as u8,
+            ),
         );
         if t > 0.25 {
             icons::draw(
@@ -984,8 +1022,6 @@ pub fn slider_tinted(
 
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
-        .fill(CARD)
-        .corner_radius(CornerRadius::same(RADIUS_CARD))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

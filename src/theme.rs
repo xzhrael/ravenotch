@@ -2,22 +2,24 @@ use crate::icons::{self, Icon};
 use crate::HOME;
 use egui::*;
 
-pub const BG: Color32 = Color32::BLACK;
-pub const CARD: Color32 = Color32::from_rgb(22, 22, 25);
-pub const CARD_HI: Color32 = Color32::from_rgb(39, 39, 44);
-pub const TRACK: Color32 = Color32::from_rgb(58, 58, 60);
-pub const SEPARATOR: Color32 = Color32::from_rgb(54, 54, 56);
+pub const BG: Color32 = Color32::from_rgb(29, 29, 31);
+pub const CARD: Color32 = Color32::from_rgb(45, 45, 48);
+pub const CARD_HI: Color32 = Color32::from_rgb(60, 60, 64);
+pub const TRACK: Color32 = Color32::from_rgb(83, 83, 88);
+pub const SEPARATOR: Color32 = Color32::from_rgb(69, 69, 73);
 pub const MENU: Color32 = Color32::from_rgb(44, 44, 46);
 pub const TINT: Color32 = Color32::from_rgb(16, 42, 72);
 pub const TINT_HOVER: Color32 = Color32::from_rgb(23, 54, 90);
 pub const ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
 pub const ACCENT_TEXT: Color32 = Color32::from_rgb(112, 186, 255);
-pub const BLUE_FILL: Color32 = Color32::from_rgb(0, 102, 204);
-pub const BLUE_HOVER: Color32 = Color32::from_rgb(0, 113, 227);
-pub const BLUE_DOWN: Color32 = Color32::from_rgb(0, 86, 173);
+pub const BLUE_FILL: Color32 = Color32::from_rgb(10, 111, 216);
+pub const BLUE_HOVER: Color32 = Color32::from_rgb(24, 125, 230);
+pub const BLUE_DOWN: Color32 = Color32::from_rgb(8, 92, 180);
+pub const FIELD: Color32 = Color32::from_rgb(32, 32, 34);
+pub const SWITCH_OFF: Color32 = Color32::from_rgb(74, 74, 78);
 pub const TEXT: Color32 = Color32::WHITE;
-pub const TEXT_2: Color32 = Color32::from_rgb(177, 177, 184);
-pub const TEXT_3: Color32 = Color32::from_rgb(151, 151, 160);
+pub const TEXT_2: Color32 = Color32::from_rgb(202, 202, 207);
+pub const TEXT_3: Color32 = Color32::from_rgb(174, 174, 180);
 pub const RED: Color32 = Color32::from_rgb(255, 69, 58);
 pub const GREEN: Color32 = Color32::from_rgb(48, 209, 88);
 pub const ORANGE: Color32 = Color32::from_rgb(255, 159, 10);
@@ -25,10 +27,9 @@ pub const YELLOW: Color32 = Color32::from_rgb(255, 214, 10);
 pub const INDIGO: Color32 = Color32::from_rgb(94, 92, 230);
 pub const PURPLE: Color32 = Color32::from_rgb(175, 82, 222);
 pub const PINK: Color32 = Color32::from_rgb(250, 44, 72);
-pub const SKY: Color32 = Color32::from_rgb(50, 173, 230);
 pub const GRAY: Color32 = Color32::from_rgb(99, 99, 102);
-pub const RADIUS_CARD: u8 = 16;
-pub const RADIUS_BUTTON: u8 = 10;
+pub const RADIUS_CARD: u8 = 10;
+pub const RADIUS_BUTTON: u8 = 6;
 
 pub const SIZE_LARGE_TITLE: f32 = 21.;
 pub const SIZE_TITLE: f32 = 19.;
@@ -265,7 +266,13 @@ fn notice_impl(ui: &mut Ui, text: &str, closable: bool) -> bool {
     let galley = p.layout(text.to_owned(), regular(13.), TEXT, inner);
     let height = (galley.size().y + 18.).max(40.).ceil();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    p.rect_filled(rect, CornerRadius::same(12), CARD);
+    p.rect_filled(rect, RADIUS_CARD, CARD);
+    p.rect_stroke(
+        rect,
+        RADIUS_CARD,
+        Stroke::new(1_f32, Color32::from_white_alpha(18)),
+        StrokeKind::Inside,
+    );
     icons::draw(
         &p,
         Icon::Info,
@@ -291,7 +298,7 @@ fn notice_impl(ui: &mut Ui, text: &str, closable: bool) -> bool {
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Dismiss");
     if resp.hovered() {
-        p.rect_filled(close, CornerRadius::same(12), CARD_HI);
+        p.rect_filled(close, 6, CARD_HI);
     }
     icons::draw(&p, Icon::Close, close.center(), 11., TEXT_2);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Dismiss"));

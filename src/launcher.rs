@@ -328,7 +328,200 @@ struct Results {
     rows: Vec<Item>,
     scanning: bool,
 }
+fn toggle_search_pin(state: &mut Value, item: &Item) {
+    let mut pins = state["searchPins"].as_array().cloned().unwrap_or_default();
+    let count = pins.len();
+    pins.retain(|p| p["target"] != item.target);
+    if pins.len() == count {
+        pins.insert(0, json!({"name":item.name,"target":item.target}));
+    }
+    state["searchPins"] = Value::Array(pins);
+}
+fn escape_key(ui: &mut Ui, label: &str) -> bool {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let (rect, r) = ui.allocate_exact_size(vec2(36., 30.), Sense::click());
+        let r = r.on_hover_cursor(CursorIcon::PointingHand);
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+        let key = rect.shrink2(vec2(2., 4.));
+        if r.hovered() {
+            ui.painter().rect_filled(key, 7, TRACK);
+        }
+        let border = if r.has_focus() {
+            ACCENT
+        } else {
+            Color32::from_gray(95)
+        };
+        ui.painter()
+            .rect_stroke(key, 7, Stroke::new(1_f32, border), StrokeKind::Inside);
+        ui.painter().text(
+            key.center(),
+            Align2::CENTER_CENTER,
+            "esc",
+            regular(12.),
+            TEXT_2,
+        );
+        r.clicked()
+    })
+    .inner
+}
+
+struct Actions {
+    item: Item,
+    labels: Vec<&'static str>,
+    dock_id: Option<String>,
+    selected: usize,
+}
+impl Actions {
+    fn new(item: &Item, state: &Value, pin: &'static str) -> Self {
+        let mut labels = vec!["Open"];
+        let mut dock_id = None;
+        if matches!(item.source, Source::App | Source::File) && dock::pinnable(&item.target) {
+            let id = dock::pin_id(&item.target);
+            let list = dock::pins(state);
+            if list.iter().any(|s| s.eq_ignore_ascii_case(&id)) {
+                labels.push("Unpin from Dock");
+            } else if list.len() < 12 {
+                labels.push("Pin to Dock");
+            }
+            dock_id = Some(id);
+        }
+        if item.source == Source::App {
+            labels.push(pin);
+            if !item.packaged() {
+                labels.push("Run as administrator");
+            }
+        }
+        if item.source != Source::Setting && !item.packaged() {
+            labels.extend(["Open file location", "Copy path"]);
+        }
+        Self {
+            item: item.clone(),
+            labels,
+            dock_id,
+            selected: 0,
+        }
+    }
+    fn height(&self) -> f32 {
+        BAR_HEIGHT + 6. + self.labels.len() as f32 * 36.
+    }
+    fn draw(&mut self, ui: &mut Ui, texture: Option<&TextureHandle>) -> Option<&'static str> {
+        let ctx = ui.ctx().clone();
+        let count = self.labels.len();
+        let mut back = ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::ArrowLeft));
+        widgets::row(ui, BAR_HEIGHT - 16., |ui| {
+            back |= widgets::fired(&widgets::icon_button(
+                ui,
+                Icon::ChevronLeft,
+                "Back to results",
+                30.,
+            ));
+            if let Some(tex) = texture {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.), Sense::hover());
+                Image::new(tex).paint_at(ui, rect);
+            }
+            let title = widgets::fitted(
+                ui.painter(),
+                &self.item.name,
+                semi(16.),
+                TEXT,
+                (ui.available_width() - 54.).max(40.),
+            );
+            let (rect, _) = ui.allocate_exact_size(title.size(), Sense::hover());
+            ui.painter().galley(rect.min, title, TEXT);
+            back |= escape_key(ui, "Back to results");
+        });
+        if back {
+            return Some("");
+        }
+        widgets::separator(ui, 8.);
+        ui.add_space(5.);
+        let enter = ctx.input(|i| {
+            if i.key_pressed(Key::ArrowDown) {
+                self.selected = (self.selected + 1) % count;
+            }
+            if i.key_pressed(Key::ArrowUp) {
+                self.selected = (self.selected + count - 1) % count;
+            }
+            i.key_pressed(Key::Enter)
+        });
+        let offset = spring::track(
+            &ctx,
+            Id::new(("action-row", &self.item.target)),
+            self.selected as f32,
+        ) * 36.;
+        let size = vec2(ui.available_width(), 36.);
+        ui.painter().rect_filled(
+            Rect::from_min_size(ui.cursor().min + vec2(0., offset), size).shrink(1.),
+            10,
+            Color32::from_rgb(23, 84, 161),
+        );
+        for (index, &label) in self.labels.iter().enumerate() {
+            let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+            let r = r.on_hover_cursor(CursorIcon::PointingHand);
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+            if r.hovered()
+                && ctx.input(|i| i.pointer.delta() != Vec2::ZERO)
+                && index != self.selected
+            {
+                self.selected = index;
+                ctx.request_repaint();
+            }
+            let icon = match label {
+                "Open" => Icon::Play,
+                "Pin to Dock" | "Unpin from Dock" => Icon::Monitor,
+                "Pin to Search" | "Unpin from Search" => Icon::Search,
+                "Run as administrator" => Icon::Lock,
+                "Open file location" => Icon::Folder,
+                _ => Icon::Copy,
+            };
+            let p = ui.painter();
+            if r.is_pointer_button_down_on() {
+                p.rect_filled(rect.shrink(2.), 9, Color32::from_black_alpha(48));
+            }
+            if r.has_focus() {
+                p.rect_stroke(
+                    rect.shrink(1.),
+                    10,
+                    Stroke::new(1_f32, ACCENT_TEXT),
+                    StrokeKind::Inside,
+                );
+            }
+            let active = index == self.selected;
+            icons::draw(
+                p,
+                icon,
+                rect.left_center() + vec2(22., 0.),
+                18.,
+                if active { TEXT } else { TEXT_2 },
+            );
+            p.text(
+                rect.left_center() + vec2(43., 0.),
+                Align2::LEFT_CENTER,
+                label,
+                regular(14.),
+                TEXT,
+            );
+            if active {
+                p.text(
+                    rect.right_center() - vec2(14., 0.),
+                    Align2::RIGHT_CENTER,
+                    "Enter",
+                    regular(12.),
+                    TEXT,
+                );
+            }
+            if r.clicked()
+                || (enter && active)
+                || (r.has_focus() && ctx.input(|i| i.key_pressed(Key::Space)))
+            {
+                return Some(label);
+            }
+        }
+        None
+    }
+}
 pub struct Search {
+    actions: Option<Actions>,
     pub closing: bool,
     pub visibility: spring::Visibility,
     icons: std::collections::HashMap<String, Option<TextureHandle>>,
@@ -478,6 +671,7 @@ impl Search {
         visibility.sample(Instant::now(), true, false);
         Self {
             visibility,
+            actions: None,
             closing: false,
             icons: Default::default(),
             icon_tx,
@@ -495,10 +689,10 @@ impl Search {
         }
     }
     pub fn height(&self) -> f32 {
-        HEADER_HEIGHT + self.limit as f32 * ROW_HEIGHT
+        (HEADER_HEIGHT + self.limit as f32 * ROW_HEIGHT).max(BAR_HEIGHT + 6. + 6. * 36.)
     }
     pub fn draw(&mut self, ctx: &Context, h: HWND, state: &mut Value) -> bool {
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut close = self.actions.is_none() && ctx.input(|i| i.key_pressed(Key::Escape));
         while let Ok((key, img)) = self.icon_rx.try_recv() {
             if let Some(icon) = self.icons.get_mut(&key) {
                 *icon = Some(ctx.load_texture("launcher", img, TextureOptions::LINEAR));
@@ -520,7 +714,9 @@ impl Search {
                     ]
                     .iter()
                     .any(|&k| state[k] != false);
-                let desired = if compact {
+                let desired = if let Some(actions) = &self.actions {
+                    actions.height().min(display_height)
+                } else if compact {
                     BAR_HEIGHT
                 } else {
                     (HEADER_HEIGHT + self.rows.len() as f32 * ROW_HEIGHT).min(display_height)
@@ -530,6 +726,44 @@ impl Search {
                 let top = (display_height - height) * 0.5;
                 self.bounds = (top, height);
                 ui.add_space(top);
+                if let Some(actions) = &mut self.actions {
+                    let texture = self
+                        .icons
+                        .get(&actions.item.target)
+                        .and_then(Option::as_ref);
+                    if let Some(action) = actions.draw(ui, texture) {
+                        let item = &actions.item;
+                        match action {
+                            "Pin to Dock" | "Unpin from Dock" => {
+                                if let Some(id) = &actions.dock_id {
+                                    dock::set_pin(
+                                        state,
+                                        id,
+                                        &item.target,
+                                        &item.name,
+                                        action == "Pin to Dock",
+                                    );
+                                }
+                            }
+                            "Pin to Search" | "Unpin from Search" => toggle_search_pin(state, item),
+                            "Copy path" => ctx.copy_text(item.target.clone()),
+                            "Open file location" => {
+                                if let Some(parent) = std::path::Path::new(&item.target).parent() {
+                                    native::launch(&parent.to_string_lossy());
+                                    close = true;
+                                }
+                            }
+                            "Open" | "Run as administrator" => {
+                                close = item.open(h, action != "Open");
+                                self.error = !close;
+                            }
+                            _ => {}
+                        }
+                        self.actions = None;
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 let mut changed = false;
                 widgets::row(ui, BAR_HEIGHT - 16., |ui| {
                     ui.add_space(6.);
@@ -554,34 +788,7 @@ impl Search {
                     );
                     field.request_focus();
                     changed = field.changed();
-                    let (rect, r) = ui.allocate_exact_size(vec2(36., 30.), Sense::click());
-                    let r = r.on_hover_cursor(CursorIcon::PointingHand);
-                    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Close search"));
-                    let key = rect.shrink2(vec2(2., 4.));
-                    if r.hovered() {
-                        ui.painter().rect_filled(key, 7, TRACK);
-                    }
-                    ui.painter().rect_stroke(
-                        key,
-                        7,
-                        Stroke::new(
-                            1_f32,
-                            if r.has_focus() {
-                                ACCENT
-                            } else {
-                                Color32::from_gray(95)
-                            },
-                        ),
-                        StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        key.center(),
-                        Align2::CENTER_CENTER,
-                        "esc",
-                        regular(12.),
-                        TEXT_2,
-                    );
-                    close |= r.clicked();
+                    close |= escape_key(ui, "Close search");
                 });
                 let query = self.query.trim().to_lowercase();
                 if changed {
@@ -597,7 +804,7 @@ impl Search {
                         self.scanning = result.scanning;
                     }
                 }
-                let mut pins = state["searchPins"].as_array().cloned().unwrap_or_default();
+                let pins = state["searchPins"].as_array().cloned().unwrap_or_default();
                 if query.is_empty() {
                     self.rows = pins
                         .iter()
@@ -764,49 +971,26 @@ impl Search {
                         regular(12.),
                         muted,
                     );
-                    let pin = if pinned { "Unpin" } else { "Pin" };
-                    let action = if r.secondary_clicked() {
-                        let mut labels = vec!["Open"];
-                        if item.source == Source::App {
-                            labels.push(pin);
-                            if !item.packaged() {
-                                labels.push("Run as administrator");
-                            }
-                        }
-                        if item.source != Source::Setting && !item.packaged() {
-                            labels.extend(["Open file location", "Copy path"]);
-                        }
-                        labels
-                            .get(taskbar::menu(h, &labels).wrapping_sub(1))
-                            .copied()
-                            .unwrap_or("")
+                    let pin = if pinned {
+                        "Unpin from Search"
+                    } else {
+                        "Pin to Search"
+                    };
+                    if r.secondary_clicked()
+                        || (i == self.selected
+                            && ctx.input(|input| {
+                                input.modifiers.shift && input.key_pressed(Key::F10)
+                            }))
+                    {
+                        self.selected = i;
+                        self.actions = Some(Actions::new(item, state, pin));
                     } else if r.clicked_by(PointerButton::Middle) && item.source == Source::App {
-                        pin
+                        toggle_search_pin(state, item);
                     } else if r.clicked() || (enter && i == self.selected) {
-                        "Open"
+                        close = item.open(h, false);
+                        self.error = !close;
                     } else {
                         continue;
-                    };
-                    match action {
-                        "Pin" | "Unpin" => {
-                            pins.retain(|v| v["target"] != item.target);
-                            if !pinned {
-                                pins.insert(0, json!({"name":item.name,"target":item.target}));
-                            }
-                            state["searchPins"] = Value::Array(pins);
-                        }
-                        "Copy path" => ctx.copy_text(item.target.clone()),
-                        "Open file location" => {
-                            if let Some(parent) = std::path::Path::new(&item.target).parent() {
-                                native::launch(&parent.to_string_lossy());
-                                close = true;
-                            }
-                        }
-                        "Open" | "Run as administrator" => {
-                            close = item.open(h, action != "Open");
-                            self.error = !close;
-                        }
-                        _ => {}
                     }
                     ctx.request_repaint();
                     break;

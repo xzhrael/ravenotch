@@ -21,6 +21,7 @@ impl From<access::Event> for Wake {
     }
 }
 struct Desktop {
+    dock: Option<AuxWindow>,
     search: Option<AuxWindow>,
     settings: Option<AuxWindow>,
     proxy: EventLoopProxy<Wake>,
@@ -33,6 +34,7 @@ struct Desktop {
     startup_trim: bool,
 }
 struct AuxWindow {
+    dock: Option<dock::Dock>,
     search: Option<launcher::Search>,
     surface: Option<surface::Surface>,
     window: Window,
@@ -45,17 +47,34 @@ struct AuxWindow {
     last: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum KindOfWindow {
+    Settings,
+    Search,
+    Dock,
+}
 impl AuxWindow {
     fn new(
         el: &ActiveEventLoop,
         proxy: EventLoopProxy<Wake>,
         app: &App,
-        launcher: bool,
+        kind: KindOfWindow,
     ) -> Option<Self> {
         use egui_winit::winit::{dpi::LogicalSize, window::Theme};
         let ctx = Context::default();
-        let search = launcher.then(|| launcher::Search::new(ctx.clone(), &app.state));
-        let attrs = if let Some(search) = &search {
+        let search =
+            (kind == KindOfWindow::Search).then(|| launcher::Search::new(ctx.clone(), &app.state));
+        let dock = (kind == KindOfWindow::Dock).then(dock::Dock::default);
+        let attrs = if dock.is_some() {
+            Window::default_attributes()
+                .with_title("Ravenotch Dock")
+                .with_owner_window(app.h as isize)
+                .with_no_redirection_bitmap(true)
+                .with_inner_size(LogicalSize::new(dock::WIDTH, dock::HEIGHT))
+                .with_decorations(false)
+                .with_skip_taskbar(true)
+                .with_window_level(WindowLevel::AlwaysOnTop)
+        } else if let Some(search) = &search {
             Window::default_attributes()
                 .with_title("Ravenotch Search")
                 .with_no_redirection_bitmap(true)
@@ -101,6 +120,7 @@ impl AuxWindow {
             }
         });
         Some(Self {
+            dock,
             search,
             surface: None,
             window,
@@ -135,6 +155,11 @@ impl AuxWindow {
             return false;
         };
         let hwnd = handle.hwnd.get() as native::Handle;
+        if let Some(dock) = &mut self.dock {
+            dock.position(hwnd, &v.app, self.window.scale_factor() as f32);
+            self.ctx
+                .style_mut(|s| s.animation_time = if v.app.motion { 0.2 } else { 0. });
+        }
         if let Some(search) = self.search.as_mut().filter(|s| s.closing) {
             let (progress, moving) = search.visibility.sample(self.last, true, v.app.motion);
             if !moving || self.pixels.len() != w * h {
@@ -155,6 +180,10 @@ impl AuxWindow {
         }
         let mut close = false;
         let output = self.ctx.run(raw, |ctx| {
+            if let Some(dock) = &mut self.dock {
+                dock.draw(ctx, hwnd, &mut v.app);
+                return;
+            }
             if let Some(search) = &mut self.search {
                 if !search.closing && !search.draw(ctx, hwnd, &mut v.app.state) {
                     search.closing = true;
@@ -168,6 +197,9 @@ impl AuxWindow {
             .handle_platform_output(&self.window, output.platform_output);
         let prim = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         self.pixels.resize(w * h, [0; 4]);
+        if self.dock.is_some() {
+            self.pixels.fill([0; 4]);
+        }
         let mut buf = BufferMutRef::new(&mut self.pixels, w, h);
         self.renderer.render(
             &mut buf,
@@ -175,7 +207,16 @@ impl AuxWindow {
             &output.textures_delta,
             output.pixels_per_point,
         );
-        if let Some(search) = &mut self.search {
+        if let Some(dock) = &self.dock {
+            if self.surface.as_ref().map(|s| s.size) != Some((w, h)) {
+                self.surface = surface::Surface::new(w, h);
+            }
+            if !self.surface.as_mut().is_some_and(|s| {
+                s.dock(hwnd, &self.pixels, dock.blur_rect, output.pixels_per_point)
+            }) {
+                return false;
+            }
+        } else if let Some(search) = &mut self.search {
             let (progress, moving) =
                 search
                     .visibility
@@ -322,9 +363,9 @@ impl View {
                 self.outgoing = None;
             } else {
                 let alpha = ((1. - t) * 256.) as u32;
-                let dx = (t * 8. * direction * output.pixels_per_point) as i32;
+                let dx = (t * 24. * direction * output.pixels_per_point) as i32;
                 let dy = if *direction == 0. {
-                    (t * 8. * output.pixels_per_point) as usize
+                    (t * 26. * output.pixels_per_point) as usize
                 } else {
                     0
                 };
@@ -437,6 +478,7 @@ impl ApplicationHandler<Wake> for Desktop {
                     .settings
                     .iter_mut()
                     .chain(self.search.iter_mut())
+                    .chain(self.dock.iter_mut())
                     .find(|s| s.window.id() == id)
                 {
                     let at = at.max(s.last + v.app.frame_time);
@@ -452,6 +494,7 @@ impl ApplicationHandler<Wake> for Desktop {
                     .settings
                     .iter_mut()
                     .chain(self.search.iter_mut())
+                    .chain(self.dock.iter_mut())
                     .find(|s| s.window.id() == e.window_id)
                 {
                     s.window.request_redraw();
@@ -471,15 +514,25 @@ impl ApplicationHandler<Wake> for Desktop {
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
         let Some(v) = &mut self.view else { return };
-        let aux = if self.search.as_ref().is_some_and(|s| s.window.id() == id) {
+        let aux = if self.dock.as_ref().is_some_and(|s| s.window.id() == id) {
+            &mut self.dock
+        } else if self.search.as_ref().is_some_and(|s| s.window.id() == id) {
             &mut self.search
         } else {
             &mut self.settings
         };
         if let Some(s) = aux.as_mut().filter(|s| s.window.id() == id) {
+            let settings =
+                s.dock.is_none() && s.search.is_none() && matches!(e, WindowEvent::RedrawRequested);
             let response = s.state.on_window_event(&s.window, &e);
             match e {
-                WindowEvent::CloseRequested => *aux = None,
+                WindowEvent::CloseRequested => {
+                    if s.dock.is_some() {
+                        v.app.state["dock"] = json!(false);
+                        v.app.persist();
+                    }
+                    *aux = None
+                }
                 WindowEvent::Focused(false) if s.search.is_some() => {
                     if let Some(search) = &mut s.search {
                         search.closing = true;
@@ -498,6 +551,11 @@ impl ApplicationHandler<Wake> for Desktop {
                 v.trimmed = false;
                 v.idle_since = Some(Instant::now());
             }
+            if settings {
+                if let Some(dock) = &self.dock {
+                    dock.window.request_redraw();
+                }
+            }
             return;
         }
         if v.window.id() != id {
@@ -513,6 +571,7 @@ impl ApplicationHandler<Wake> for Desktop {
                 self.deadline = None;
                 let error = v.app.notifications.error;
                 let layout = v.app.layout;
+                let checking = v.app.usage.checking();
                 v.draw(el);
                 if std::mem::take(&mut v.app.search_requested) {
                     if let Some(s) = &mut self.search {
@@ -524,8 +583,9 @@ impl ApplicationHandler<Wake> for Desktop {
                             s.window.request_redraw();
                         }
                     } else {
-                        self.search = AuxWindow::new(el, self.proxy.clone(), &v.app, true)
-                            .and_then(|mut s| s.draw(v).then_some(s));
+                        self.search =
+                            AuxWindow::new(el, self.proxy.clone(), &v.app, KindOfWindow::Search)
+                                .and_then(|mut s| s.draw(v).then_some(s));
                         if let Some(s) = &self.search {
                             s.show_search();
                         } else {
@@ -533,14 +593,18 @@ impl ApplicationHandler<Wake> for Desktop {
                         }
                     }
                 }
-                if error != v.app.notifications.error || layout != v.app.layout {
+                if error != v.app.notifications.error
+                    || layout != v.app.layout
+                    || checking != v.app.usage.checking()
+                {
                     if let Some(s) = &self.settings {
                         s.window.request_redraw();
                     }
                 }
                 if std::mem::take(&mut v.app.request_settings) {
                     if self.settings.is_none() {
-                        self.settings = AuxWindow::new(el, self.proxy.clone(), &v.app, false);
+                        self.settings =
+                            AuxWindow::new(el, self.proxy.clone(), &v.app, KindOfWindow::Settings);
                     }
                     if let Some(s) = &mut self.settings {
                         if std::mem::take(&mut v.app.wallpaper_settings) {
@@ -589,6 +653,22 @@ impl ApplicationHandler<Wake> for Desktop {
                 if app.hidden && !app.fullscreen {
                     self.visibility_at = now + Duration::from_millis(65);
                 }
+                if app.state["dock"] == false || app.fullscreen {
+                    self.dock = None;
+                } else if self.dock.is_none() {
+                    self.dock = AuxWindow::new(el, self.proxy.clone(), app, KindOfWindow::Dock);
+                    if let Some(s) = &self.dock {
+                        s.window.request_redraw();
+                        if let Ok(RawWindowHandle::Win32(handle)) =
+                            s.window.window_handle().map(|h| h.as_raw())
+                        {
+                            unsafe {
+                                use windows_sys::Win32::UI::WindowsAndMessaging::*;
+                                ShowWindow(handle.hwnd.get() as native::Handle, SW_SHOWNOACTIVATE);
+                            }
+                        }
+                    }
+                }
             }
         }
         if now >= self.check_at {
@@ -627,7 +707,12 @@ impl ApplicationHandler<Wake> for Desktop {
             self.date = date;
         }
         let mut check_at = self.check_at.min(self.visibility_at);
-        for s in self.settings.iter_mut().chain(self.search.iter_mut()) {
+        for s in self
+            .settings
+            .iter_mut()
+            .chain(self.search.iter_mut())
+            .chain(self.dock.iter_mut())
+        {
             if let Some(at) = s.deadline {
                 if at <= Instant::now() {
                     s.deadline = None;
@@ -655,6 +740,7 @@ impl ApplicationHandler<Wake> for Desktop {
 pub fn run() {
     let el = EventLoop::<Wake>::with_user_event().build().unwrap();
     let mut desktop = Desktop {
+        dock: None,
         search: None,
         settings: None,
         proxy: el.create_proxy(),

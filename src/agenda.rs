@@ -787,20 +787,28 @@ impl App {
                 .to_owned();
             let mut chosen_task = current.clone();
             let width = ui.available_width();
-            widgets::select(ui, "focus-task", width, &name, tasks.len() + 1, |ui| {
-                if widgets::option(ui, "No task", chosen_task == Value::Null) {
-                    chosen_task = Value::Null;
-                    return true;
-                }
-                for task in &tasks {
-                    let label = task["name"].as_str().unwrap_or("");
-                    if widgets::option(ui, label, chosen_task == task["id"]) {
-                        chosen_task = task["id"].clone();
+            widgets::select_list(
+                ui,
+                "focus-task",
+                width,
+                &name,
+                tasks.len() + 1,
+                true,
+                |ui| {
+                    if widgets::option(ui, "No task", chosen_task == Value::Null) {
+                        chosen_task = Value::Null;
                         return true;
                     }
-                }
-                false
-            });
+                    for task in &tasks {
+                        let label = task["name"].as_str().unwrap_or("");
+                        if widgets::option(ui, label, chosen_task == task["id"]) {
+                            chosen_task = task["id"].clone();
+                            return true;
+                        }
+                    }
+                    false
+                },
+            );
             if chosen_task != self.state["task"] {
                 self.state["task"] = chosen_task;
             }

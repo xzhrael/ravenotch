@@ -3,12 +3,12 @@ use icons::Icon;
 
 fn caption(ui: &Ui, rect: Rect, icon: Icon, label: &str) {
     let p = ui.painter();
-    icons::draw(p, icon, rect.min + vec2(19., 18.), 14., TEXT_2);
+    icons::draw(p, icon, rect.left_center() + vec2(16., 0.), 18., TEXT_2);
     p.text(
-        rect.min + vec2(32., 18.),
+        rect.left_center() + vec2(34., 0.),
         Align2::LEFT_CENTER,
         label,
-        semi(12.),
+        semi(13.),
         TEXT_2,
     );
 }
@@ -26,17 +26,37 @@ fn link(ui: &mut Ui, rect: Rect, label: &str) -> bool {
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
     let glow = tween(ui.ctx(), r.id, r.hovered(), 0.12);
     if glow > 0. {
-        ui.painter()
-            .rect_filled(rect, 15, Color32::from_white_alpha((glow * 14.) as u8));
+        ui.painter().rect_filled(
+            rect,
+            RADIUS_CARD,
+            Color32::from_white_alpha((glow * 14.) as u8),
+        );
     }
     if r.has_focus() {
-        ui.painter()
-            .rect_stroke(rect, 15, Stroke::new(1.5_f32, TEXT), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            RADIUS_CARD,
+            Stroke::new(2_f32, ACCENT),
+            StrokeKind::Inside,
+        );
     }
-    r.clicked()
+    widgets::fired(&r)
 }
 
 impl App {
+    pub fn expanding_cover(&self) -> bool {
+        self.open
+            && self.opacity < 1.
+            && self.page == HOME
+            && self.compact_music()
+            && self.cover.is_some()
+            && self.notice.is_empty()
+            && self.key_ok
+            && self.state["homeDashboard"] != false
+            && self.state["homeMedia"] != false
+            && self.pages().contains(&2)
+    }
+
     pub fn dashboard(&mut self, ui: &mut Ui, pages: &[usize]) {
         let mut tiles = Vec::new();
         for (key, page) in [
@@ -59,20 +79,26 @@ impl App {
                 if tiles.is_empty() {
                     area.width()
                 } else {
-                    area.width() * 0.42
+                    area.width() * 0.46
                 },
                 area.height(),
             ),
         );
         let mut jump = None;
         let p = ui.painter().clone();
-        p.rect_filled(player, 17, Color32::from_rgb(31, 29, 37));
-        let art = Rect::from_min_size(player.min + vec2(13., 13.), Vec2::splat(51.));
+        let playing = spring::track(
+            ui.ctx(),
+            ui.id().with("cover-size"),
+            if self.track.playing { 1. } else { 0. },
+        );
+        let art =
+            Rect::from_center_size(player.min + vec2(38., 38.), Vec2::splat(48. + playing * 8.));
         if let Some(tex) = &self.cover {
-            Image::new(tex).corner_radius(11).paint_at(ui, art);
+            if !self.expanding_cover() {
+                Image::new(tex).corner_radius(8).paint_at(ui, art);
+            }
         } else {
-            p.rect_filled(art, 11, TRACK);
-            icons::draw(&p, Icon::Music, art.center(), 23., TEXT_2);
+            icons::draw(&p, Icon::Music, art.center(), 35., TEXT_2);
         }
         let text = Rect::from_min_max(player.min + vec2(63., 0.), player.max);
         let track = &self.track;
@@ -116,7 +142,7 @@ impl App {
                         0.,
                         track.duration as f32,
                         player.width() - 24.,
-                        Color32::from_rgb(184, 161, 216),
+                        TEXT,
                     )
                 })
                 .inner;
@@ -162,43 +188,43 @@ impl App {
         row.spacing_mut().item_spacing.x = 12.;
         self.transport(&mut row);
 
-        let left = player.right() + 8.;
+        let left = player.right() + 14.;
         let width = area.right() - left;
+        let row_height = area.height() / tiles.len().max(1) as f32;
         for (i, &page) in tiles.iter().enumerate() {
-            let cols = if tiles.len() == 1 || (tiles.len() == 3 && i == 2) {
-                1
-            } else {
-                2
-            };
-            let size = vec2(
-                (width + 8.) / cols as f32 - 8.,
-                if tiles.len() > 2 { 85. } else { 178. },
-            );
+            let reveal = ((self.opacity - 0.36 - i as f32 * 0.09) / 0.36).clamp(0., 1.);
             let rect = Rect::from_min_size(
                 pos2(
-                    left + (i % 2) as f32 * (size.x + 8.),
-                    area.top() + (i / 2) as f32 * 93.,
+                    left,
+                    area.top() + i as f32 * row_height - (1. - reveal) * 10.,
                 ),
-                size,
+                vec2(width, row_height),
             );
-            p.rect_filled(rect, 16, CARD);
+            let mut row = ui.new_child(UiBuilder::new().id_salt(page).max_rect(rect));
+            row.multiply_opacity(reveal);
+            let ui = &mut row;
+            let value = Rect::from_min_max(rect.min + vec2(103., 0.), rect.max);
+            let mid = row_height * 0.5;
+            if i > 0 {
+                ui.painter().line_segment(
+                    [rect.min + vec2(34., 0.), rect.right_top()],
+                    Stroke::new(1_f32, Color32::from_white_alpha(32)),
+                );
+            }
             match page {
                 8 => {
                     let (detail, title) = self.weather_summary(ui);
-                    caption(ui, rect, Icon::CloudSun, "Weather");
-                    if title == "Weather" {
-                        line(ui, rect, 53., &detail, semi(14.), TEXT);
-                    } else {
-                        line(
-                            ui,
-                            rect,
-                            44.,
-                            &title,
-                            semi(if title.contains('°') { 23. } else { 14. }),
-                            TEXT,
-                        );
-                        line(ui, rect, 67., &detail, regular(12.), TEXT_2);
-                    }
+                    self.weather_symbol(ui.painter(), rect.left_center() + vec2(17., 0.), 30.);
+                    let label = ui.painter().text(
+                        rect.left_center() + vec2(36., 0.),
+                        Align2::LEFT_CENTER,
+                        title,
+                        semi(15.),
+                        TEXT,
+                    );
+                    let mut location = value;
+                    location.min.x = location.min.x.max(label.right());
+                    line(ui, location, mid, &detail, regular(13.), TEXT_2);
                     if link(ui, rect, "Weather") {
                         jump = Some(8);
                     }
@@ -217,19 +243,19 @@ impl App {
                     caption(ui, rect, Icon::Calendar, "Up next");
                     line(
                         ui,
-                        rect,
-                        45.,
+                        value,
+                        mid - if next.is_some() { 8. } else { 0. },
                         next.and_then(|v| v["name"].as_str()).unwrap_or("No tasks"),
                         semi(14.),
                         TEXT,
                     );
                     line(
                         ui,
-                        rect,
-                        66.,
+                        value,
+                        mid + 9.,
                         next.and_then(|v| v["date"].as_str())
                             .filter(|s| !s.is_empty())
-                            .unwrap_or("View tasks"),
+                            .unwrap_or(""),
                         regular(12.),
                         TEXT_2,
                     );
@@ -256,18 +282,7 @@ impl App {
                             "Break"
                         },
                     );
-                    line(ui, rect, 44., &clock(rem), semi(21.), TEXT);
-                    line(
-                        ui,
-                        rect,
-                        67.,
-                        &format!(
-                            "{} completed",
-                            self.state["completed"].as_u64().unwrap_or(0)
-                        ),
-                        regular(12.),
-                        TEXT_2,
-                    );
+                    line(ui, value, mid, &clock(rem), semi(18.), TEXT);
                     if link(
                         ui,
                         Rect::from_min_max(rect.min, rect.max - vec2(42., 0.)),
@@ -300,8 +315,8 @@ impl App {
                     caption(ui, rect, Icon::Pencil, "Notes");
                     let mut note = self.state["note"].as_str().unwrap_or("").to_owned();
                     let mut edit = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(
-                        rect.min + vec2(11., 34.),
-                        rect.max - vec2(10., 4.),
+                        value.left_center() + vec2(10., -11.),
+                        rect.right_center() + vec2(-10., 12.),
                     )));
                     edit.set_clip_rect(edit.max_rect().intersect(ui.clip_rect()));
                     if edit
@@ -322,19 +337,11 @@ impl App {
                     caption(ui, rect, Icon::Clock, "Today");
                     line(
                         ui,
-                        rect,
-                        44.,
-                        &Local::now().format("%H:%M").to_string(),
-                        semi(21.),
+                        value,
+                        mid,
+                        &Local::now().format("%H:%M  %a, %d %b").to_string(),
+                        semi(13.),
                         TEXT,
-                    );
-                    line(
-                        ui,
-                        rect,
-                        67.,
-                        &Local::now().format("%a, %d %b").to_string(),
-                        regular(12.),
-                        TEXT_2,
                     );
                     if link(ui, rect, "Calendar") {
                         jump = Some(0);

@@ -7,8 +7,8 @@ const CLIENT: &str = concat!(
     " (https://github.com/xzhrael/ravenotch)"
 );
 
-#[derive(Debug, PartialEq)]
-struct Song {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Song {
     title: String,
     artist: String,
     album: String,
@@ -206,7 +206,7 @@ impl Song {
             })
     }
 
-    fn lookup(self) -> Result<Value, String> {
+    fn lookup(&self) -> Result<Value, String> {
         let primary = self
             .artist
             .split([',', ';'])
@@ -236,29 +236,16 @@ impl App {
             || !self.track.playing
             || self.web.local_lyrics
             || self.web.lyric_checked
-            || self.web.lyric_busy
+            || self.web.loading[2]
             || !self.lyric_lines.is_empty()
         {
-            return;
-        }
-        let now = Instant::now();
-        let due = *self
-            .web
-            .lyric_due
-            .get_or_insert(now + Duration::from_millis(900));
-        if due > now {
-            ctx.request_repaint_after(due - now);
-            return;
-        }
-        if LRC_WAIT.load(Ordering::Relaxed) > super::now() {
-            ctx.request_repaint_after(Duration::from_secs(1));
             return;
         }
         self.find_lyrics(ctx, true);
     }
 
     pub(super) fn find_lyrics(&mut self, ctx: &Context, automatic: bool) {
-        if self.web.lyric_busy || self.state["lyrics"] != true {
+        if self.web.loading[2] || self.state["lyrics"] != true {
             return;
         }
         self.web.lyric_checked = true;
@@ -268,19 +255,45 @@ impl App {
             }
             return;
         };
-        if LRC_WAIT.load(Ordering::Relaxed) > now() {
+        if let Some(lines) = self.web.cached_lyrics(&song) {
+            self.lyric_lines.clone_from(lines);
+            self.web.error[2].clear();
+            return;
+        }
+        let wait = LRC_WAIT.load(Ordering::Relaxed).saturating_sub(now());
+        let busy = self.web.lyric_requests >= 2;
+        if automatic {
+            let start = Instant::now();
+            let due = *self
+                .web
+                .lyric_due
+                .get_or_insert(start + Duration::from_millis(150));
+            if due > start || busy || wait > 0 {
+                self.web.lyric_checked = false;
+                if !busy {
+                    ctx.request_repaint_after(if wait > 0 {
+                        Duration::from_millis(500)
+                    } else {
+                        due - start
+                    });
+                }
+                return;
+            }
+        }
+        if busy || wait > 0 {
             self.web.error[2] = "Please wait before retrying LRCLIB.".into();
             return;
         }
         self.web.error[2].clear();
         self.web.loading[2] = true;
-        self.web.lyric_busy = true;
+        self.web.lyric_requests += 1;
+        self.web.lyric_song = Some(song.clone());
         let id = self.web.seq[2];
         let tx = self.tx.clone();
         let ctx = ctx.clone();
+        LRC_WAIT.fetch_max(now() + 2, Ordering::Relaxed);
         std::thread::spawn(move || {
             let result = song.lookup();
-            LRC_WAIT.fetch_max(now() + 2, Ordering::Relaxed);
             let _ = tx.send(Event::Web(2, id, result));
             ctx.request_repaint();
         });
@@ -299,6 +312,22 @@ mod tests {
             playing: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn cache_is_session_only_and_distinguishes_recordings() {
+        let mut web = Online::default();
+        let song = Song::from_track(&track("Spotify", "First Light", "Aster"), true).unwrap();
+        let lines = parse_lines("[00:01]Test");
+        web.lyric_song = Some(song.clone());
+        web.cache_lyrics(&lines);
+        web.reset(2);
+        assert_eq!(web.cached_lyrics(&song), Some(&lines));
+        let mut other = song.clone();
+        other.duration += 20;
+        assert!(web.cached_lyrics(&other).is_none());
+        web.clear_lyric_cache();
+        assert!(web.cached_lyrics(&song).is_none());
     }
 
     #[test]

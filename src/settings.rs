@@ -2,7 +2,7 @@ use super::*;
 use icons::Icon;
 
 pub const WALLPAPER: usize = 10;
-const SECTIONS: [(&str, Icon); 11] = [
+const SECTIONS: [(&str, Icon); 12] = [
     ("General", Icon::Gear),
     ("Appearance", Icon::Monitor),
     ("Pages", Icon::List),
@@ -14,6 +14,7 @@ const SECTIONS: [(&str, Icon); 11] = [
     ("Online services", Icon::Globe),
     ("Search", Icon::Search),
     ("Wallpaper", Icon::Folder),
+    ("Dock", Icon::Monitor),
 ];
 
 impl App {
@@ -24,7 +25,7 @@ impl App {
             .resizable(false)
             .frame(
                 Frame::NONE
-                    .fill(Color32::from_rgb(6, 6, 8))
+                    .fill(Color32::from_rgb(36, 36, 38))
                     .inner_margin(12),
             )
             .show(ctx, |ui| {
@@ -32,13 +33,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(8.);
                     let (logo, _) = ui.allocate_exact_size(Vec2::splat(24.), Sense::hover());
-                    ui.painter().rect_filled(logo, 7, TEXT);
-                    ui.painter().rect_filled(
-                        Rect::from_center_size(logo.center(), vec2(16., 7.)),
-                        4,
-                        BG,
-                    );
-                    ui.label(strong("Ravenotch", 17., TEXT));
+                    Image::new((icons::app_logo(ctx).id(), Vec2::splat(22.)))
+                        .paint_at(ui, Rect::from_center_size(logo.center(), Vec2::splat(22.)));
+                    ui.label(strong("Ravenotch", 16., TEXT));
                 });
                 ui.add_space(12.);
                 let filter_id = Id::new("section-filter");
@@ -77,21 +74,22 @@ impl App {
                             WidgetInfo::selected(WidgetType::Button, true, selected, name)
                         });
                         let p = ui.painter();
+                        let pill = rect.shrink2(vec2(4., 1.));
                         let highlight = tween(ctx, ("section", i), selected, 0.15);
-                        if highlight > 0. || r.hovered() {
+                        if highlight > 0.01 {
                             p.rect_filled(
-                                rect,
-                                8,
-                                Color32::from_white_alpha(
-                                    (highlight * 32.) as u8 + if r.hovered() { 15 } else { 0 },
-                                ),
+                                pill,
+                                RADIUS_BUTTON,
+                                widgets::mix(CARD_HI, BLUE_FILL, highlight),
                             );
+                        } else if r.hovered() {
+                            p.rect_filled(pill, RADIUS_BUTTON, Color32::from_white_alpha(16));
                         }
                         if r.has_focus() {
                             p.rect_stroke(
-                                rect,
-                                9,
-                                Stroke::new(1.5_f32, ACCENT_TEXT),
+                                pill,
+                                RADIUS_BUTTON,
+                                Stroke::new(2_f32, ACCENT),
                                 StrokeKind::Inside,
                             );
                         }
@@ -99,19 +97,23 @@ impl App {
                         icons::draw(
                             p,
                             icon,
-                            pos + vec2(19., 0.),
+                            pos + vec2(20., 0.),
                             16.,
-                            if selected { TEXT } else { TEXT_2 },
+                            if selected || r.hovered() {
+                                TEXT
+                            } else {
+                                TEXT_2
+                            },
                         );
                         p.text(
-                            pos + vec2(37., 0.),
+                            pos + vec2(38., 0.),
                             Align2::LEFT_CENTER,
                             name,
                             if selected { semi(14.) } else { regular(14.) },
                             if selected || r.hovered() {
                                 TEXT
                             } else {
-                                Color32::from_gray(208)
+                                TEXT_2
                             },
                         );
                         if widgets::fired(&r) {
@@ -128,8 +130,15 @@ impl App {
                         ui.label(plain("No matching sections", 13., TEXT_2));
                     }
                 });
+                let edge = ui.clip_rect();
+                ui.painter().vline(
+                    edge.right() - 0.5,
+                    edge.y_range(),
+                    Stroke::new(1_f32, Color32::from_white_alpha(16)),
+                );
             });
-        CentralPanel::default().frame(Frame::NONE.fill(Color32::from_rgb(13,13,16)).inner_margin(26))
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(theme::BG).inner_margin(26))
             .show(ctx, |ui| {
                 ui.set_max_width(ui.available_width().min(740.));
                 ui.label(strong(SECTIONS[*section].0,23.,TEXT));
@@ -142,6 +151,7 @@ impl App {
                         self.notice.clear();
                     }
                     match *section {
+                        11 => self.dock_settings(ui),
                         0 => {
                             self.general_settings(ui);
                             self.switches(ui,"Visibility",&[
@@ -423,7 +433,7 @@ impl App {
         let w = self.idle_width(ui.ctx().pixels_per_point());
         let top = rect.top() + if floating { 8. } else { 0. };
         let panel = Rect::from_center_size(pos2(rect.center().x, top + 17.), vec2(w - 28., 34.));
-        p.rect_filled(rect, 14, Color32::from_rgb(48, 57, 73));
+        p.rect_filled(rect, RADIUS_CARD, Color32::from_rgb(52, 52, 55));
         p.rect_filled(
             panel,
             CornerRadius {

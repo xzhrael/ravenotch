@@ -2,6 +2,7 @@ use super::*;
 use crate::icons::Icon;
 use media::Command;
 mod lyrics;
+type LyricLines = Vec<(i64, String)>;
 #[derive(Default)]
 pub struct Online {
     input: String,
@@ -9,7 +10,10 @@ pub struct Online {
     changing_city: bool,
     output: String,
     pub local_lyrics: bool,
-    lyric_busy: bool,
+    lyric_requests: usize,
+    lyric_cache: Vec<(lyrics::Song, LyricLines)>,
+    lyric_song: Option<lyrics::Song>,
+    centered_line: Option<usize>,
     lyric_due: Option<Instant>,
     lyric_checked: bool,
     pub pending: Option<Instant>,
@@ -18,12 +22,13 @@ pub struct Online {
     error: [String; 3],
     cities: Vec<Value>,
     forecast: Value,
+    show_daily: bool,
     updated: i64,
 }
 impl Online {
     fn accept_response(&mut self, n: usize, id: u64) -> bool {
         if n == 2 {
-            self.lyric_busy = false;
+            self.lyric_requests = self.lyric_requests.saturating_sub(1);
         }
         if self.seq[n] != id {
             return false;
@@ -49,9 +54,26 @@ impl Online {
             self.pending = None;
         }
         if n == 2 {
+            self.lyric_song = None;
+            self.centered_line = None;
             self.lyric_due = None;
             self.lyric_checked = false;
         }
+    }
+    pub fn clear_lyric_cache(&mut self) {
+        self.lyric_cache.clear();
+    }
+    fn cache_lyrics(&mut self, lines: &LyricLines) {
+        if let Some(song) = self.lyric_song.take() {
+            self.lyric_cache.insert(0, (song, lines.clone()));
+            self.lyric_cache.truncate(16);
+        }
+    }
+    fn cached_lyrics(&self, song: &lyrics::Song) -> Option<&LyricLines> {
+        self.lyric_cache
+            .iter()
+            .find(|(key, _)| key == song)
+            .map(|(_, lines)| lines)
     }
 }
 fn http() -> &'static ureq::Agent {
@@ -133,6 +155,27 @@ fn parse_lines(s: &str) -> Vec<(i64, String)> {
     out.sort_by_key(|p| p.0);
     out
 }
+fn conditions(code: &Value) -> &'static str {
+    match code.as_u64() {
+        Some(0) => "Clear",
+        Some(1) => "Mostly clear",
+        Some(2) => "Partly cloudy",
+        Some(3) => "Overcast",
+        Some(45 | 48) => "Fog",
+        Some(51 | 53 | 55) => "Drizzle",
+        Some(56 | 57) => "Icy drizzle",
+        Some(61) => "Light rain",
+        Some(63) => "Rain",
+        Some(65) => "Heavy rain",
+        Some(66 | 67) => "Freezing rain",
+        Some(71 | 73 | 75 | 77) => "Snow",
+        Some(80..=82) => "Showers",
+        Some(85 | 86) => "Snow showers",
+        Some(95) => "Thunderstorms",
+        Some(96 | 99) => "Hailstorms",
+        _ => "Unavailable",
+    }
+}
 fn city_label(c: &Value) -> String {
     let mut label = c["name"].as_str().unwrap_or("").to_owned();
     if let Some(admin) = c["admin1"].as_str().filter(|s| !s.is_empty()) {
@@ -201,6 +244,8 @@ impl App {
                 self.lyric_lines = parse_lines(lyrics);
                 if self.lyric_lines.is_empty() {
                     self.web.error[2] = "No lyrics for this recording. Try a local file.".into();
+                } else {
+                    self.web.cache_lyrics(&self.lyric_lines);
                 }
             }
         }
@@ -253,7 +298,13 @@ impl App {
         );
         let p = ui.painter().clone();
         for r in [left, right] {
-            p.rect_filled(r, CornerRadius::same(11), CARD);
+            p.rect_filled(r, 8, CARD);
+            p.rect_stroke(
+                r,
+                8,
+                Stroke::new(1_f32, Color32::from_white_alpha(12)),
+                StrokeKind::Inside,
+            );
         }
         ui.put(
             left,
@@ -387,6 +438,15 @@ impl App {
             TEXT_3,
         ));
     }
+    pub fn weather_symbol(&self, p: &Painter, center: Pos2, size: f32) {
+        let current = &self.web.forecast["current"];
+        let code = current["weather_code"].as_u64();
+        if self.state["weather"] == true && self.state["city"].is_object() && code.is_some() {
+            icons::weather(p, center, size, code, current["is_day"] != 0);
+        } else {
+            icons::draw(p, Icon::CloudSun, center, size * 0.7, TEXT_2);
+        }
+    }
     pub fn weather_summary(&mut self, ui: &Ui) -> (String, String) {
         if self.state["weather"] != true || !self.state["city"].is_object() {
             return ("Choose a city".into(), "Weather".into());
@@ -419,70 +479,32 @@ impl App {
                     self.state["weather"] = json!(true);
                 }
             });
-            Self::attribution(ui, false);
+            Self::attribution(ui);
             return;
         }
         let has_city = self.state["city"].is_object();
         if has_city && !self.web.changing_city {
             let city = self.state["city"].clone();
-            let mut refresh = false;
-            widgets::row(ui, 48., |ui| {
-                let temp = self.web.forecast["current"]["temperature_2m"].as_f64();
-                if let Some(t) = temp {
-                    ui.label(strong(format!("{t:.0}°C"), 30., TEXT));
-                } else {
-                    theme::icon(ui, Icon::CloudSun, 34., ACCENT_TEXT);
-                }
-                let w = ui.available_width() - 94.;
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 42.), Sense::hover());
-                let name = city["name"].as_str().unwrap_or("");
-                resp.on_hover_text(name);
-                let g = widgets::fitted(ui.painter(), name, semi(17.), TEXT, w);
-                ui.painter().galley(r.min, g, TEXT);
-                let age = (now() - self.web.updated).max(0) / 60;
-                let detail = if self.web.updated == 0 {
-                    "Five-day forecast".to_owned()
-                } else if age == 0 {
-                    "Updated just now".into()
-                } else {
-                    format!("Updated {age} min ago")
-                };
-                ui.painter().text(
-                    r.min + vec2(0., 32.),
-                    Align2::LEFT_CENTER,
-                    detail,
-                    regular(12.),
-                    TEXT_2,
-                );
-                if widgets::fired(
-                    &widgets::icon_button(ui, Icon::Search, "Change city", 36.)
-                        .on_hover_text("Change city"),
-                ) {
-                    self.web.changing_city = true;
-                    self.web.city.clear();
-                    self.web.reset(1);
-                    return;
-                }
-                refresh = widgets::fired(
-                    &widgets::icon_button(ui, Icon::Reset, "Refresh forecast", 36.)
-                        .on_hover_text("Refresh forecast"),
-                );
-            });
-            if !self.web.changing_city {
-                self.refresh_forecast(ui, &city, refresh);
-                self.status(ui, 1);
-                self.forecast_card(ui);
+            self.refresh_forecast(ui, &city, false);
+            self.web
+                .forecast_card(ui, city["name"].as_str().unwrap_or_default());
+            self.status(ui, 1);
+            if self.web.forecast_footer(ui) {
+                self.refresh_forecast(ui, &city, true);
             }
-            Self::attribution(
-                ui,
-                !self.web.changing_city
-                    && self.web.forecast["daily"]["time"]
-                        .as_array()
-                        .is_some_and(|d| !d.is_empty()),
-            );
             return;
         }
         let mut search = false;
+        ui.label(strong(
+            if has_city {
+                "Change city"
+            } else {
+                "Choose your city"
+            },
+            18.,
+            TEXT,
+        ));
+        ui.add_space(6.);
         let avail = ui.available_width();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.;
@@ -565,7 +587,7 @@ impl App {
                 ));
             });
         }
-        Self::attribution(ui, false);
+        Self::attribution(ui);
     }
     fn refresh_forecast(&mut self, ui: &Ui, city: &Value, refresh: bool) {
         let age = (now() - self.web.updated).max(0) as u64;
@@ -584,10 +606,12 @@ impl App {
                     ("latitude", city["lat"].to_string()),
                     ("longitude", city["lon"].to_string()),
                     ("timezone", "auto".into()),
-                    ("current", "temperature_2m".into()),
+                    ("current", "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day".into()),
+                    ("hourly", "temperature_2m,weather_code,is_day,precipitation_probability".into()),
+                    ("forecast_hours", "18".into()),
                     (
                         "daily",
-                        "temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                        "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,wind_speed_10m_max"
                             .into(),
                     ),
                     ("forecast_days", "5".into()),
@@ -595,105 +619,260 @@ impl App {
             );
         }
     }
-    fn forecast_card(&self, ui: &mut Ui) {
-        let days = &self.web.forecast["daily"];
-        let Some(dates) = days["time"].as_array().filter(|v| !v.is_empty()) else {
-            return;
-        };
-        let count = dates.len().min(5);
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 134.), Sense::hover());
-        let p = ui.painter().clone();
-        p.rect_filled(r, RADIUS_CARD, CARD);
-        let step = r.width() / count as f32;
-        let x = |i: usize| r.left() + (i as f32 + 0.5) * step;
-        let series = [
-            ("temperature_2m_max", ORANGE, -15.),
-            ("temperature_2m_min", ACCENT_TEXT, 15.),
-        ];
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for (key, _, _) in series {
-            for i in 0..count {
-                if let Some(t) = days[key][i].as_f64() {
-                    lo = lo.min(t);
-                    hi = hi.max(t);
-                }
-            }
-        }
-        for (i, date) in dates.iter().take(count).enumerate() {
-            let label = date
-                .as_str()
-                .and_then(|s| s.parse::<NaiveDate>().ok())
-                .map(|d| d.format("%a %d").to_string())
-                .unwrap_or_default();
-            let rain = days["precipitation_probability_max"][i]
-                .as_u64()
-                .map(|v| format!("{v}%"))
-                .unwrap_or_else(|| "N/A".into());
-            let hit =
-                Rect::from_center_size(pos2(x(i), r.center().y), vec2(step - 6., r.height() - 6.));
-            let resp = ui.interact(hit, ui.id().with(("forecast", i)), Sense::hover());
-            if resp.hovered() {
-                p.rect_filled(hit, 13, CARD_HI);
-            }
-            let describe = |key: &str| {
-                days[key][i]
-                    .as_f64()
-                    .map(|v| format!("{v:.1}°C"))
-                    .unwrap_or_else(|| "N/A".into())
-            };
-            let info = format!(
-                "{label}: high {}, low {}, precipitation {rain}",
-                describe(series[0].0),
-                describe(series[1].0)
+}
+impl Online {
+    fn forecast_footer(&mut self, ui: &mut Ui) -> bool {
+        let mut refresh = false;
+        widgets::row(ui, 36., |ui| {
+            ui.allocate_ui_with_layout(
+                vec2(210., 36.),
+                Layout::left_to_right(Align::Center),
+                App::attribution,
             );
-            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &info));
-            resp.on_hover_text(info);
-            p.text(
-                pos2(x(i), r.top() + 16.),
-                Align2::CENTER_CENTER,
-                label,
-                semi(13.),
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                refresh = ui
+                    .add_enabled_ui(!self.loading[1], |ui| {
+                        widgets::fired(
+                            &widgets::icon_button(ui, Icon::Reset, "Refresh forecast", 34.)
+                                .on_hover_text("Refresh forecast"),
+                        )
+                    })
+                    .inner;
+                if widgets::fired(
+                    &widgets::icon_button(ui, Icon::Search, "Change city", 34.)
+                        .on_hover_text("Change city"),
+                ) {
+                    self.changing_city = true;
+                    self.city.clear();
+                    self.reset(1);
+                }
+                if self.updated > 0 {
+                    let age = (now() - self.updated).max(0) / 60;
+                    ui.label(plain(
+                        if age == 0 {
+                            "Updated just now".into()
+                        } else {
+                            format!("Updated {age} min ago")
+                        },
+                        12.,
+                        TEXT_3,
+                    ));
+                }
+            });
+        });
+        refresh
+    }
+
+    fn forecast_card(&mut self, ui: &mut Ui, city: &str) {
+        let current = &self.forecast["current"];
+        let metric = |key: &str, unit: &str| {
+            current[key]
+                .as_f64()
+                .map(|v| format!("{v:.0}{unit}"))
+                .unwrap_or_else(|| "N/A".into())
+        };
+        let (hero, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 68.), Sense::hover());
+        let p = ui.painter();
+        let temperature = metric("temperature_2m", "°C");
+        let condition = conditions(&current["weather_code"]);
+        let feels = format!("Feels like {}", metric("apparent_temperature", "°"));
+        let humidity = metric("relative_humidity_2m", "%");
+        let wind = metric("wind_speed_10m", " km/h");
+        let origin = hero.left_center() + vec2(12., -23.);
+        let icon = hero.right_center() - vec2(42., 0.);
+        let text_width = if self.updated > 0 {
+            let temp = p.text(
+                icon - vec2(43., 0.),
+                Align2::RIGHT_CENTER,
+                &temperature,
+                semi(36.),
                 TEXT,
             );
-            icons::draw(&p, Icon::Drop, pos2(x(i) - 19., r.bottom() - 16.), 13., SKY);
+            icons::weather(
+                p,
+                icon,
+                54.,
+                current["weather_code"].as_u64(),
+                current["is_day"] != 0,
+            );
+            (temp.left() - origin.x - 16.).max(0.)
+        } else {
+            hero.width() - 24.
+        };
+        let name = city.split(',').next().unwrap_or(city);
+        p.galley(
+            origin,
+            widgets::fitted(p, name, semi(22.), TEXT, text_width),
+            TEXT,
+        );
+        if self.updated == 0 {
+            return;
+        }
+        let hourly = &self.forecast["hourly"];
+        let start = hourly["time"]
+            .as_array()
+            .and_then(|times| {
+                let stamp = current["time"].as_str()?.get(..13)?;
+                times
+                    .iter()
+                    .position(|v| v.as_str().is_some_and(|s| s.starts_with(stamp)))
+            })
+            .unwrap_or(0);
+        let subtitle = hourly["precipitation_probability"][start]
+            .as_u64()
+            .map(|v| format!("{condition}  ·  Chance of precipitation: {v}%"))
+            .unwrap_or_else(|| condition.into());
+        p.galley(
+            origin + vec2(0., 29.),
+            widgets::fitted(p, &subtitle, regular(13.), TEXT_2, text_width),
+            TEXT_2,
+        );
+        let info =
+            format!("{city}\n{temperature}, {subtitle}\n{feels}. Humidity {humidity}, wind {wind}");
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &info));
+        response.on_hover_text(info);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 126.), Sense::hover());
+        let p = ui.painter().clone();
+        p.line_segment([r.min, r.right_top()], Stroke::new(1_f32, SEPARATOR));
+        let mut switch = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    pos2(r.right() - 164., r.top() + 7.),
+                    pos2(r.right() - 8., r.top() + 35.),
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let mut range = usize::from(self.show_daily);
+        if let Some(i) = widgets::segments(
+            &mut switch,
+            "weather-range",
+            &["Hourly", "5 days"],
+            &mut range,
+            13.,
+            7,
+        ) {
+            self.show_daily = i == 1;
+        }
+        let daily = self.show_daily;
+        let (series, first, limit, title) = if daily {
+            (&self.forecast["daily"], 0, 5, "5-day forecast")
+        } else {
+            (hourly, start, 6, "Hourly forecast")
+        };
+        p.text(
+            r.min + vec2(16., 18.),
+            Align2::LEFT_CENTER,
+            title,
+            semi(13.),
+            TEXT_2,
+        );
+        let times = series["time"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let available = times.len().saturating_sub(first);
+        let stride = if !daily && available >= 16 { 3 } else { 1 };
+        let count = available.div_ceil(stride).min(limit);
+        if count == 0 {
             p.text(
-                pos2(x(i) + 6., r.bottom() - 16.),
+                r.center(),
                 Align2::CENTER_CENTER,
-                rain,
+                "Forecast unavailable. Try refreshing.",
+                regular(14.),
+                TEXT,
+            );
+            return;
+        }
+        let step = (r.width() - 12.) / count as f32;
+        for n in 0..count {
+            let i = first + n * stride;
+            let stamp = times[i].as_str().unwrap_or_default();
+            let label = if daily {
+                stamp
+                    .parse::<NaiveDate>()
+                    .ok()
+                    .map(|d| d.format("%a %d").to_string())
+            } else {
+                stamp
+                    .split_once('T')
+                    .and_then(|(_, s)| s.get(..5))
+                    .map(str::to_owned)
+            }
+            .unwrap_or_else(|| "N/A".into());
+            let value = |key: &str, unit: &str| {
+                series[key][i]
+                    .as_f64()
+                    .map(|v| format!("{v:.0}{unit}"))
+                    .unwrap_or_else(|| "N/A".into())
+            };
+            let code = &series["weather_code"][i];
+            let (temp, detail) = if daily {
+                let time = |key: &str| {
+                    series[key][i]
+                        .as_str()
+                        .and_then(|s| s.split_once('T')?.1.get(..5))
+                        .unwrap_or("N/A")
+                };
+                (
+                    format!(
+                        "{} / {}",
+                        value("temperature_2m_min", "°"),
+                        value("temperature_2m_max", "°")
+                    ),
+                    format!(
+                        "Precipitation {}\nSunrise {} · Sunset {}\nPeak wind {}",
+                        value("precipitation_probability_max", "%"),
+                        time("sunrise"),
+                        time("sunset"),
+                        value("wind_speed_10m_max", " km/h")
+                    ),
+                )
+            } else {
+                (
+                    value("temperature_2m", "°"),
+                    format!("Precipitation {}", value("precipitation_probability", "%")),
+                )
+            };
+            let x = r.left() + 6. + step * (n as f32 + 0.5);
+            let at = |y| pos2(x, r.top() + y);
+            if n > 0 {
+                p.line_segment(
+                    [
+                        at(42.) - vec2(step / 2., 0.),
+                        at(112.) - vec2(step / 2., 0.),
+                    ],
+                    Stroke::new(1_f32, Color32::from_white_alpha(32)),
+                );
+            }
+            p.text(
+                at(47.),
+                Align2::CENTER_CENTER,
+                &label,
                 regular(12.5),
                 TEXT_2,
             );
-        }
-        for (key, color, offset) in series {
-            let mut prev = None;
-            for i in 0..count {
-                let Some(t) = days[key][i].as_f64() else {
-                    prev = None;
-                    continue;
-                };
-                let y = if hi > lo {
-                    ((hi - t) / (hi - lo)) as f32
-                } else {
-                    0.5
-                };
-                let point = pos2(x(i), r.top() + 48. + 36. * y);
-                if let Some(last) = prev {
-                    p.line_segment([last, point], Stroke::new(1.6_f32, color));
-                }
-                p.circle_filled(point, 3.5, color);
-                p.text(
-                    point + vec2(0., offset),
-                    Align2::CENTER_CENTER,
-                    format!("{t:.0}°"),
-                    semi(13.),
-                    color,
-                );
-                prev = Some(point);
-            }
+            icons::weather(
+                &p,
+                at(75.),
+                30.,
+                code.as_u64(),
+                daily || series["is_day"][i] != 0,
+            );
+            p.text(at(104.), Align2::CENTER_CENTER, &temp, semi(15.), TEXT);
+            let info = format!("{label} · {} · {temp}\n{detail}", conditions(code));
+            let resp = ui.interact(
+                Rect::from_center_size(at(77.), vec2(step, 82.)),
+                ui.id().with(("forecast", daily, n)),
+                Sense::hover(),
+            );
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &info));
+            resp.on_hover_text(info);
         }
     }
-    fn attribution(ui: &mut Ui, legend: bool) {
+}
+impl App {
+    fn attribution(ui: &mut Ui) {
         ui.add_space(2.);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
@@ -711,16 +890,6 @@ impl App {
                     .color(ACCENT_TEXT),
                 "https://creativecommons.org/licenses/by/4.0/",
             );
-            if legend {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(plain("Precipitation", 12., TEXT_2));
-                    theme::icon(ui, Icon::Drop, 13., SKY);
-                    ui.add_space(8.);
-                    ui.label(strong("Low", 12., ACCENT_TEXT));
-                    ui.add_space(8.);
-                    ui.label(strong("High", 12., ORANGE));
-                });
-            }
         });
     }
     pub fn playing(&mut self, ui: &mut Ui) {
@@ -826,10 +995,7 @@ impl App {
 
     fn player_panel(&mut self, ui: &mut Ui, ms: i64, split: bool) {
         let ctx = ui.ctx().clone();
-        let title = &self.track.title;
-        let artist = &self.track.artist;
-        let album = &self.track.album;
-        let playing_now = self.track.playing;
+        let playing_now = self.playback_icon_state();
         let duration = self.track.duration;
         let controls = self.track.controls;
         let anim =
@@ -842,6 +1008,9 @@ impl App {
         );
         let height = if split { 108. } else { 72. };
         widgets::row(ui, height, |ui| {
+            let title = &self.track.title;
+            let artist = &self.track.artist;
+            let album = &self.track.album;
             ui.multiply_opacity(0.35 + 0.65 * anim);
             let width = ui.available_width() - if split { 0. } else { 156. };
             let (hero, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -969,11 +1138,19 @@ impl App {
     fn lyrics_toggle(&mut self, ui: &mut Ui) {
         if widgets::fired(&widgets::chip(ui, "Lyrics", self.show_lyrics)) {
             self.show_lyrics = !self.show_lyrics;
+            self.web.centered_line = None;
         }
     }
 
-    pub fn transport(&self, ui: &mut Ui) {
-        let playing_now = self.track.playing;
+    pub fn transport(&mut self, ui: &mut Ui) {
+        if let Some(cmd) =
+            Self::transport_buttons(ui, self.playback_icon_state(), self.track.controls)
+        {
+            self.send_transport(ui.ctx(), cmd);
+        }
+    }
+    fn transport_buttons(ui: &mut Ui, playing_now: bool, controls: [bool; 4]) -> Option<Command> {
+        let mut clicked = None;
         for (i, (icon, label, cmd)) in [
             (Icon::Previous, "Previous track", Command::Previous),
             (
@@ -987,7 +1164,7 @@ impl App {
         .enumerate()
         {
             let b = ui
-                .add_enabled_ui(self.track.controls[i], |ui| {
+                .add_enabled_ui(controls[i], |ui| {
                     if i == 1 {
                         widgets::round_button(ui, icon, label, 48., TEXT, BG)
                     } else {
@@ -996,9 +1173,10 @@ impl App {
                 })
                 .inner;
             if widgets::fired(&b) {
-                let _ = self.player.send(cmd);
+                clicked = Some(cmd);
             }
         }
+        clicked
     }
 
     fn lyrics_panel(&mut self, ui: &mut Ui, ms: i64) {
@@ -1032,7 +1210,8 @@ impl App {
             .scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden)
             .id_salt(("lyrics-list", self.web.seq[2]))
             .max_height(156.)
-            .auto_shrink([false, true])
+            .animated(self.motion)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.lyric_lines.is_empty() {
                     ui.add_space(6.);
@@ -1042,6 +1221,11 @@ impl App {
                         let notice = "LRCLIB receives song titles and artists. Auto lyrics checks \
                         Spotify and likely YouTube music. Other browser media may match.";
                         ui.label(plain(notice, 13., TEXT_2));
+                    } else if self.web.lyric_due.is_some()
+                        && !self.web.lyric_checked
+                        && self.track.playing
+                    {
+                        ui.label(plain("Waiting to check LRCLIB…", 13., TEXT_2));
                     } else if !self.web.loading[2] && self.web.error[2].is_empty() {
                         ui.label(plain(
                             "Play a song on Spotify or YouTube, or search for this track manually.",
@@ -1061,7 +1245,7 @@ impl App {
                             self.enable_auto_lyrics();
                             ui.ctx().request_repaint();
                         }
-                        if !self.web.lyric_busy
+                        if !self.web.loading[2]
                             && widgets::fired(&widgets::button(ui, "Find lyrics", Kind::Plain))
                         {
                             self.state["lyrics"] = json!(true);
@@ -1069,25 +1253,41 @@ impl App {
                         }
                     });
                 } else {
-                    let active = self
-                        .lyric_lines
-                        .iter()
-                        .rposition(|(time, _)| *time >= 0 && *time <= ms);
-                    ui.spacing_mut().item_spacing.y = 8.;
-                    for (i, (_, line)) in self.lyric_lines.iter().enumerate() {
-                        let current = active == Some(i);
-                        let rich = if current {
-                            strong(line.clone(), 17., TEXT)
-                        } else {
-                            plain(line.clone(), 14., TEXT_2)
-                        };
-                        let resp = ui.add(Label::new(rich).wrap());
-                        if current && self.track.playing && self.motion {
-                            resp.scroll_to_me(Some(Align::Center));
-                        }
-                    }
+                    self.web.render_lyrics(ui, &self.lyric_lines, ms);
                 }
             });
+    }
+}
+
+impl Online {
+    fn render_lyrics(&mut self, ui: &mut Ui, lines: &[(i64, String)], ms: i64) {
+        let end = lines.partition_point(|(time, _)| *time <= ms);
+        let active = end.checked_sub(1).filter(|&i| lines[i].0 >= 0);
+        let synced = lines.last().is_some_and(|line| line.0 >= 0);
+        ui.spacing_mut().item_spacing.y = 11.;
+        if synced {
+            ui.add_space(64.);
+        }
+        for (i, (_, line)) in lines.iter().enumerate() {
+            let current = active == Some(i);
+            let rich = if current {
+                strong(line.trim(), 18., TEXT)
+            } else if !synced {
+                plain(line.trim(), 15., TEXT)
+            } else if active.is_some_and(|a| a.abs_diff(i) > 1) {
+                plain(line.trim(), 15., TEXT_3)
+            } else {
+                plain(line.trim(), 15., TEXT_2)
+            };
+            let resp = ui.add(Label::new(rich).wrap());
+            if synced && i == active.unwrap_or(0) && self.centered_line != Some(i) {
+                resp.scroll_to_me(Some(Align::Center));
+                self.centered_line = Some(i);
+            }
+        }
+        if synced {
+            ui.add_space(64.);
+        }
     }
 }
 
@@ -1107,14 +1307,14 @@ fn city_row(ui: &mut Ui, label: &str) -> bool {
     if hover > 0.01 {
         p.rect_filled(
             rect.shrink2(vec2(4., 1.)),
-            CornerRadius::same(9),
+            RADIUS_BUTTON,
             Color32::from_white_alpha((hover * 14.) as u8),
         );
     }
     if resp.has_focus() {
         p.rect_stroke(
             rect.shrink2(vec2(4., 1.)),
-            CornerRadius::same(9),
+            RADIUS_BUTTON,
             Stroke::new(2_f32, ACCENT),
             StrokeKind::Inside,
         );
@@ -1143,20 +1343,135 @@ fn city_row(ui: &mut Ui, label: &str) -> bool {
     clicked
 }
 
+#[cfg(test)]
+fn click(ctx: &Context, pos: Pos2, mut show: impl FnMut(&mut Ui)) {
+    for press in [None, Some(true), Some(false), None] {
+        let mut raw = RawInput::default();
+        raw.events.push(egui::Event::PointerMoved(pos));
+        if let Some(pressed) = press {
+            raw.events.push(egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::default(),
+            });
+        }
+        let _ = ctx.run(raw, |ctx| {
+            CentralPanel::default().show(ctx, &mut show);
+        });
+    }
+}
+#[test]
+fn transport_dispatches_one_toggle_per_click() {
+    let ctx = Context::default();
+    theme::install(&ctx, false);
+    let mut playing = false;
+    let mut clicks = 0;
+    for enabled in [true, false, true] {
+        click(&ctx, pos2(80., 30.), |ui| {
+            widgets::row(ui, 48., |ui| {
+                if let Some(cmd) = App::transport_buttons(ui, playing, [enabled; 4]) {
+                    assert!(matches!(cmd, Command::Play));
+                    playing = !playing;
+                    clicks += 1;
+                }
+            });
+        });
+    }
+    assert_eq!(clicks, 2);
+    assert!(!playing);
+}
+
 #[test]
 fn changing_tracks_discards_pending_lyrics() {
     let mut web = Online {
-        lyric_busy: true,
+        lyric_requests: 1,
         lyric_checked: true,
         ..Default::default()
     };
     let previous = web.seq[2];
     web.reset(2);
+    web.lyric_requests += 1;
+    web.loading[2] = true;
     assert!(!web.accept_response(2, previous));
-    assert!(!web.lyric_busy && !web.lyric_checked);
+    assert!(web.loading[2] && !web.lyric_checked);
+    assert_eq!(web.lyric_requests, 1);
     assert!(web.accept_response(2, web.seq[2]));
+    assert_eq!(web.lyric_requests, 0);
 }
 
+#[test]
+fn forecast_handles_partial_data_and_flat_temperatures() {
+    let ctx = Context::default();
+    theme::install(&ctx, false);
+    let mut web = Online {
+        forecast: json!({
+            "current":{"time":"2026-12-27T23:15","temperature_2m":-12,"weather_code":95,"wind_speed_10m":120},
+            "hourly":{
+                "time":["2026-12-27T23:00","2026-12-28T00:00","2026-12-28T01:00","2026-12-28T02:00","2026-12-28T03:00","2026-12-28T04:00"],
+                "temperature_2m":[-12,-12,null,-12,-12,-12],
+                "weather_code":[0,1,3,45,61,95],
+                "is_day":[0,0,0,0,0,0]
+            },
+            "daily":{
+                "time":["2026-12-27","2026-12-28","2026-12-29","2026-12-30","2026-12-31"],
+                "temperature_2m_max":[-12,-12,null,-12,-12],
+                "temperature_2m_min":[-12,-12,-12,-12,-12],
+                "weather_code":[95,0,66,85,null],
+                "precipitation_probability_max":[100,0,null,45,1]
+            }
+        }),
+        updated: now(),
+        ..Default::default()
+    };
+    let _ = ctx.run(RawInput::default(), |_| {});
+    let width = |label: &str| -> f32 {
+        let g = ctx.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), semi(12.5), TEXT));
+        (g.size().x + 13.).max(38.).round()
+    };
+    let (hourly, daily_w) = (width("Hourly"), width("5 days"));
+    let right = 8. + 550. - 8.;
+    for daily in [true, false] {
+        let x = if daily {
+            right - daily_w * 0.5
+        } else {
+            right - hourly - daily_w - 4. + 2. + hourly * 0.5
+        };
+        click(&ctx, pos2(x, 8. + 68. + 7. + 14.), |ui| {
+            let card = ui.allocate_ui(vec2(550., 0.), |ui| {
+                web.forecast_card(ui, "Jakarta, Indonesia");
+                web.forecast_footer(ui);
+            });
+            assert!(card.response.rect.width() <= 550.);
+            assert!((230.0..257.).contains(&card.response.rect.height()));
+        });
+        assert_eq!(web.show_daily, daily);
+    }
+    assert_eq!(conditions(&Value::Null), "Unavailable");
+    assert_eq!(conditions(&json!(95)), "Thunderstorms");
+}
+
+#[test]
+fn reduced_motion_still_follows_lyrics_after_seek() {
+    let ctx = Context::default();
+    theme::install(&ctx, false);
+    let mut web = Online::default();
+    let lines: LyricLines = (0..20).map(|i| (i * 1000, format!("Line {i}"))).collect();
+    for (ms, expected) in [(15000, 15), (2000, 2), (19000, 19)] {
+        let mut offset = 0.;
+        let _ = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let area = ScrollArea::vertical()
+                    .animated(false)
+                    .max_height(156.)
+                    .show(ui, |ui| web.render_lyrics(ui, &lines, ms));
+                offset = area.state.offset.y;
+            });
+        });
+        assert_eq!(web.centered_line, Some(expected));
+        assert_eq!(offset > 200., expected > 10);
+    }
+}
 #[test]
 fn synced() {
     assert_eq!(

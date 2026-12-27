@@ -1,5 +1,6 @@
 use super::*;
 use windows::{
+    Foundation::TypedEventHandler,
     Media::Control::*,
     Storage::Streams::DataReader,
     Win32::{
@@ -9,6 +10,64 @@ use windows::{
 };
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
+struct Subscription {
+    session: Session,
+    playback: Option<i64>,
+    metadata: Option<i64>,
+}
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(token) = self.playback {
+            let _ = self.session.RemovePlaybackInfoChanged(token);
+        }
+        if let Some(token) = self.metadata {
+            let _ = self.session.RemoveMediaPropertiesChanged(token);
+        }
+    }
+}
+
+struct Watch {
+    tx: std::sync::Weak<Sender<Command>>,
+    active: Option<Subscription>,
+}
+impl Watch {
+    fn follow(&mut self, session: &Session) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|sub| &sub.session == session)
+        {
+            return;
+        }
+        let tx = self.tx.clone();
+        let refresh = move || {
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Command::Refresh);
+            }
+            Ok(())
+        };
+        let changed = refresh.clone();
+        let playback = session
+            .PlaybackInfoChanged(
+                &TypedEventHandler::<Session, PlaybackInfoChangedEventArgs>::new(move |_, _| {
+                    changed()
+                }),
+            )
+            .ok();
+        let metadata = session
+            .MediaPropertiesChanged(
+                &TypedEventHandler::<Session, MediaPropertiesChangedEventArgs>::new(move |_, _| {
+                    refresh()
+                }),
+            )
+            .ok();
+        self.active = Some(Subscription {
+            session: session.clone(),
+            playback,
+            metadata,
+        });
+    }
+}
 #[derive(Default, PartialEq, Clone)]
 pub struct Track {
     pub apps: Vec<String>,
@@ -29,6 +88,23 @@ pub enum Command {
     Play,
     Seek(i64),
     Refresh,
+}
+impl App {
+    pub fn playback_icon_state(&self) -> bool {
+        self.pending_play
+            .filter(|(_, deadline)| Instant::now() < *deadline)
+            .map_or(self.track.playing, |(target, _)| target)
+    }
+
+    pub fn send_transport(&mut self, ctx: &Context, cmd: Command) {
+        let toggling = matches!(cmd, Command::Play);
+        if self.player.send(cmd).is_ok() && toggling {
+            let timeout = Duration::from_millis(900);
+            self.pending_play = Some((!self.playback_icon_state(), Instant::now() + timeout));
+            ctx.request_repaint();
+            ctx.request_repaint_after(timeout);
+        }
+    }
 }
 pub fn radios() -> [String; 2] {
     use windows::Devices::Radios::{Radio, RadioKind, RadioState};
@@ -87,6 +163,7 @@ fn read(
     chosen: &str,
     old: &Track,
     cmd: Command,
+    watch: &mut Watch,
 ) -> windows::core::Result<(Track, Option<ColorImage>)> {
     let mut tr = Track::default();
     let mut selected = if chosen.is_empty() {
@@ -104,8 +181,10 @@ fn read(
         tr.apps.push(name);
     }
     let Some(s) = selected else {
+        watch.active = None;
         return Ok((tr, None));
     };
+    watch.follow(&s);
     tr.source = source(&s);
     let done = match cmd {
         Command::Next => s.TrySkipNextAsync()?.join()?,
@@ -152,8 +231,13 @@ fn read(
     };
     Ok((tr, cover))
 }
-pub fn worker(out: Sender<Event>, ctx: Context) -> Sender<Command> {
+pub fn worker(out: Sender<Event>, ctx: Context) -> std::sync::Arc<Sender<Command>> {
     let (tx, rx) = channel();
+    let tx = std::sync::Arc::new(tx);
+    let mut watch = Watch {
+        tx: std::sync::Arc::downgrade(&tx),
+        active: None,
+    };
     std::thread::spawn(move || {
         unsafe {
             let _ = RoInitialize(RO_INIT_MULTITHREADED);
@@ -162,7 +246,11 @@ pub fn worker(out: Sender<Event>, ctx: Context) -> Sender<Command> {
         let mut old = Track::default();
         let mut chosen = String::new();
         let mut cmd = Command::Refresh;
+        let mut rechecks = 0;
         loop {
+            if matches!(cmd, Command::Play) {
+                rechecks = 4;
+            }
             if let Command::Source(ref s) = cmd {
                 chosen = s.clone()
             }
@@ -171,9 +259,10 @@ pub fn worker(out: Sender<Event>, ctx: Context) -> Sender<Command> {
             }
             let result = manager
                 .as_ref()
-                .and_then(|m| read(m, &chosen, &old, cmd).ok());
+                .and_then(|m| read(m, &chosen, &old, cmd, &mut watch).ok());
             let (track, cover) = result.unwrap_or_else(|| {
                 manager = None;
+                watch.active = None;
                 (
                     Track {
                         error: "Cannot read playback. Check media permissions and retry.".into(),
@@ -189,7 +278,13 @@ pub fn worker(out: Sender<Event>, ctx: Context) -> Sender<Command> {
                 }
                 ctx.request_repaint()
             }
-            cmd = match rx.recv_timeout(Duration::from_secs(if old.playing { 2 } else { 5 })) {
+            let delay = if rechecks > 0 {
+                rechecks -= 1;
+                Duration::from_millis(60 << (3 - rechecks))
+            } else {
+                Duration::from_secs(if old.playing { 2 } else { 5 })
+            };
+            cmd = match rx.recv_timeout(delay) {
                 Ok(c) => c,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Command::Refresh,
                 _ => break,

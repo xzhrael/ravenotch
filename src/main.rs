@@ -15,6 +15,7 @@ mod agenda;
 mod backdrop;
 mod dashboard;
 mod devices;
+mod dock;
 mod home;
 mod launcher;
 mod media;
@@ -31,6 +32,7 @@ mod surface;
 mod taskbar;
 mod theme;
 mod tray;
+mod usage;
 mod wallpaper;
 mod widgets;
 use crate::theme::*;
@@ -139,6 +141,7 @@ struct App {
     search_requested: bool,
     search_key_ok: bool,
     taskbar: taskbar::Taskbar,
+    usage: usage::Usage,
     bubble: spring::Panel,
     island: [f32; 4],
     notifications: notifications::Inbox,
@@ -172,7 +175,8 @@ struct App {
     compact_width: i32,
     hidden: bool,
     track: media::Track,
-    player: Sender<media::Command>,
+    player: std::sync::Arc<Sender<media::Command>>,
+    pending_play: Option<(bool, Instant)>,
     cover: Option<TextureHandle>,
     source: String,
     shelf: shelf::Shelf,
@@ -243,6 +247,7 @@ impl App {
             wallpaper: Default::default(),
             power: power::Menu::Closed,
             taskbar: Default::default(),
+            usage: Default::default(),
             bubble: Default::default(),
             island: [0.; 4],
             notifications: Default::default(),
@@ -277,6 +282,7 @@ impl App {
             hidden: false,
             track: Default::default(),
             player,
+            pending_play: None,
             cover: None,
             source: String::new(),
             shelf: shelf::Shelf::new(),
@@ -352,6 +358,7 @@ impl App {
         self.last_hover = Instant::now();
         if on {
             self.go(ctx, HOME, 1.);
+            ctx.animate_value_with_time("slide".into(), 1., 0.);
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
         ctx.request_repaint();
@@ -409,6 +416,7 @@ impl App {
         while let Ok(evt) = self.rx.try_recv() {
             match evt {
                 Event::TrayUnavailable => {
+                    self.tray.cancel_handoff();
                     self.notice =
                         "Tray menu unavailable. Open Windows’ hidden icons once, then try again."
                             .into()
@@ -449,6 +457,14 @@ impl App {
                     }
                 }
                 Event::Media(t, art) => {
+                    if t.source != self.track.source
+                        || !t.error.is_empty()
+                        || self
+                            .pending_play
+                            .is_some_and(|(target, _)| t.playing == target)
+                    {
+                        self.pending_play = None;
+                    }
                     let changed = t.title != self.track.title
                         || t.artist != self.track.artist
                         || t.source != self.track.source;
@@ -520,7 +536,7 @@ impl App {
         let slide =
             spring::ease(ctx.animate_value_with_time("slide".into(), 1., seconds(&ctx, 0.25)));
         let clip = ui.available_rect_before_wrap();
-        let rect = clip.translate(vec2(self.dir * 8. * (1. - slide), 0.));
+        let rect = clip.translate(vec2(self.dir * 36. * (1. - slide), 0.));
         let mut child = ui.new_child(UiBuilder::new().id_salt(self.page).max_rect(rect));
         child.set_clip_rect(clip);
         let content = ScrollArea::vertical()
@@ -549,6 +565,7 @@ impl App {
     }
 
     fn update(&mut self, ctx: &Context) {
+        self.usage.update(ctx, self.state["chatgptUsage"] == true);
         self.events(ctx);
         if !self.taskbar.sync(self.state["hideTaskbar"] == true) {
             self.state["hideTaskbar"] = json!(false);
@@ -570,12 +587,6 @@ impl App {
             self.layout = (0, 0, 0);
         }
         r.top += gap;
-        if !self.work_area.reserve(
-            d,
-            gap + (COMPACT_HEIGHT * scale).round() as i32 + (gap - 4).max(2),
-        ) {
-            self.notice = "Windows could not reserve the top edge. Restart Ravenotch.".into();
-        }
         let w = ((PANEL_WIDTH * scale) as i32).min(r.right - r.left);
         let h = ((PANEL_HEIGHT * scale) as i32).min(r.bottom - r.top);
         if self.layout != (d.id, w, h) {
@@ -592,7 +603,9 @@ impl App {
             if ctx.input(|i| i.focused) {
                 self.focused = true
             } else if self.focused && self.state["collapseOutside"] != false {
-                if self.dragging_files
+                if self.picker && self.tray.take_menu_focus() {
+                    self.focused = false;
+                } else if self.dragging_files
                     || (self.page == 5 && (self.shelf.busy() || native::selecting_files()))
                 {
                     ctx.request_repaint_after(Duration::from_millis(180));
@@ -711,7 +724,18 @@ impl App {
         if transitioning {
             ctx.request_repaint();
         }
-        if reveal == 0. && self.hidden && !transitioning {
+        let fully_hidden = self.hidden && !transitioning && reveal == 0.;
+        let positioned = if fully_hidden {
+            self.work_area.release()
+        } else {
+            let height = gap + (COMPACT_HEIGHT * scale).round() as i32 + (gap - 4).max(2);
+            let display = Self::monitor(&self.monitors, &self.state).unwrap_or(&fallback);
+            self.work_area.reserve(display, height)
+        };
+        if !positioned {
+            self.notice = "Windows could not update the top edge. Restart Ravenotch.".into();
+        }
+        if fully_hidden {
             self.shape = Vec2::ZERO;
             self.opacity = 0.;
             self.panel.sample(
@@ -753,19 +777,33 @@ impl App {
         if separating {
             ctx.request_repaint();
         }
+        let hover_width = if self.motion
+            && !self.open
+            && !self.hidden
+            && banner.is_none()
+            && native::hovering(
+                self.display().rect,
+                self.compact_width,
+                ((COMPACT_HEIGHT + if self.floating { 8. } else { 0. }) * scale).round() as i32,
+                0,
+            ) {
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                -4.
+            } else {
+                14.
+            }
+        } else {
+            0.
+        };
         let targets = if self.open {
             [
                 size.x,
                 target.min(size.y),
-                if self.floating {
-                    ISLAND_PADDING + RADIUS_CARD as f32
-                } else {
-                    32.
-                },
+                if self.floating { 36. } else { 32. },
                 1.,
             ]
         } else {
-            [compact.min(size.x), COMPACT_HEIGHT, 20., 0.]
+            [(compact + hover_width).min(size.x), COMPACT_HEIGHT, 20., 0.]
         };
         let ([width, height, radius, opacity], moving) =
             self.panel
@@ -788,8 +826,11 @@ impl App {
             },
         );
         CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::BG))
+            .frame(Frame::NONE.fill(Color32::BLACK))
             .show(ctx, |ui| {
+                if let Some(pill) = self.usage_rect(size.x, scale) {
+                    self.usage.draw(ui, pill);
+                }
                 if (banner.is_some() || self.wallpaper.active) && island[3] > 0.28 {
                     let top = COMPACT_HEIGHT + island[2];
                     let mut preview = ui.new_child(
@@ -808,11 +849,21 @@ impl App {
                             .show(&mut preview, size.x, island[1], island[3]);
                     }
                 }
+                if self.expanding_cover() {
+                    let top = if self.floating { ISLAND_PADDING } else { 7. };
+                    let center = pos2(rect.left() + 42. + 21. * t, 17. + (top + 60.) * t);
+                    if let Some(tex) = &self.cover {
+                        Image::new(tex).corner_radius(8).paint_at(
+                            ui,
+                            Rect::from_center_size(center, Vec2::splat(24. + 32. * t)),
+                        );
+                    }
+                }
                 if self.open && t > 0.28 {
                     let inner = Rect::from_min_max(
                         pos2(
                             25.,
-                            if self.floating { ISLAND_PADDING } else { 7. } - (1. - t) * 12.,
+                            if self.floating { ISLAND_PADDING } else { 7. } - (1. - t) * 26.,
                         ),
                         pos2(size.x - 25., (height - self.bottom_padding()).max(70.)),
                     );

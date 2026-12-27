@@ -70,8 +70,23 @@ impl App {
         } else {
             ("notchTransparency", "notchBlur")
         };
-        let mut value = backdrop::Material::read(&self.state, search).transparency as f32;
-        let mut on = self.state[blur] == true;
+        let value = backdrop::Material::read(&self.state, search).transparency as f32;
+        self.background_controls(ui, label, amount, blur, value, backdrop::MAX);
+    }
+    pub(super) fn background_controls(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        amount: &str,
+        blur: &str,
+        mut value: f32,
+        max: f32,
+    ) {
+        let mut on = if blur == "dockBlur" {
+            self.state[blur] != false && value > 0.
+        } else {
+            self.state[blur] == true
+        };
         section_label(ui, label);
         widgets::grouped(ui, |ui| {
             widgets::row(ui, 40., |ui| {
@@ -80,8 +95,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(8.);
                     let (r, _) = ui.allocate_exact_size(vec2(40., 24.), Sense::hover());
-                    let slider =
-                        widgets::slider_tinted(ui, &mut value, 0., backdrop::MAX, 210., TEXT_2);
+                    let slider = widgets::slider_tinted(ui, &mut value, 0., max, 210., TEXT_2);
                     slider.widget_info(|| {
                         WidgetInfo::labeled(
                             WidgetType::Slider,
@@ -162,7 +176,8 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(9.);
                         let mut enabled = match key {
-                            "idleHide" | "keepPlaying" | "hideTaskbar" => self.state[key] == true,
+                            "idleHide" | "keepPlaying" | "hideTaskbar" | "chatgptUsage"
+                            | "usageLeft" | "dockAuto" => self.state[key] == true,
                             _ => self.state[key] != false,
                         };
                         if widgets::toggle(ui, &mut enabled, label).changed() {
@@ -257,10 +272,15 @@ impl App {
                     WidgetInfo::labeled(WidgetType::Button, true, d.format("%A %d %B").to_string())
                 });
                 if b.hovered() {
-                    p.rect_filled(hit, 10, CARD);
+                    p.rect_filled(hit, RADIUS_BUTTON, CARD);
                 }
                 if b.has_focus() {
-                    p.rect_stroke(hit, 10, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside);
+                    p.rect_stroke(
+                        hit,
+                        RADIUS_BUTTON,
+                        Stroke::new(2_f32, ACCENT),
+                        StrokeKind::Inside,
+                    );
                 }
                 let day = center + vec2(0., 9.);
                 if d == date {
@@ -300,17 +320,22 @@ impl App {
                     format!("Weather: {title}, {detail}"),
                 )
             });
-            p.rect_filled(rect, 14, if b.hovered() { TINT_HOVER } else { TINT });
+            let glow = tween(ui.ctx(), b.id.with("hover"), b.hovered(), 0.12);
+            p.rect_filled(
+                rect,
+                RADIUS_CARD,
+                Color32::from_white_alpha((glow * 20.) as u8),
+            );
             if b.has_focus() {
                 p.rect_stroke(
                     rect,
-                    14,
-                    Stroke::new(2_f32, ACCENT_TEXT),
+                    RADIUS_CARD,
+                    Stroke::new(2_f32, ACCENT),
                     StrokeKind::Inside,
                 );
             }
             let c = rect.left_center();
-            icons::draw(&p, Icon::CloudSun, c + vec2(30., 0.), 35., ACCENT_TEXT);
+            self.weather_symbol(&p, c + vec2(30., 0.), 40.);
             p.text(
                 c + vec2(58., -10.),
                 Align2::LEFT_CENTER,
@@ -475,11 +500,13 @@ impl App {
                         let offset = if tr.artist.is_empty() { 11. } else { y };
                         ui.painter().galley(r.min + vec2(0., offset), galley, color);
                     }
+                    let controls = tr.controls;
+                    let playing = self.playback_icon_state();
                     for (i, (icon, label, cmd)) in [
                         (Icon::Previous, "Previous", media::Command::Previous),
                         (
-                            if tr.playing { Icon::Pause } else { Icon::Play },
-                            "Play or pause",
+                            if playing { Icon::Pause } else { Icon::Play },
+                            if playing { "Pause" } else { "Play" },
                             media::Command::Play,
                         ),
                         (Icon::Next, "Next", media::Command::Next),
@@ -488,7 +515,7 @@ impl App {
                     .enumerate()
                     {
                         let b = ui
-                            .add_enabled_ui(tr.controls[i], |ui| {
+                            .add_enabled_ui(controls[i], |ui| {
                                 if i == 1 {
                                     widgets::round_button(ui, icon, label, 36., CARD_HI, TEXT)
                                 } else {
@@ -497,7 +524,7 @@ impl App {
                             })
                             .inner;
                         if widgets::fired(&b) {
-                            let _ = self.player.send(cmd);
+                            self.send_transport(ui.ctx(), cmd);
                         }
                     }
                 });

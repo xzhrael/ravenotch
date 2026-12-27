@@ -49,50 +49,60 @@ impl App {
         if pages.len() < 2 {
             return;
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.;
-            for &n in &pages {
-                let active = n == self.page;
-                let text = NAMES[n];
-                let width = ui
-                    .ctx()
-                    .fonts_mut(|f| f.layout_no_wrap(text.into(), semi(13.), TEXT).size().x);
-                let (rect, r) = ui.allocate_exact_size(vec2(width + 6., 28.), Sense::click());
-                let r = r.on_hover_cursor(CursorIcon::PointingHand);
-                r.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, text));
-                let p = ui.painter();
-                p.text(
-                    rect.center() - vec2(0., 2.),
-                    Align2::CENTER_CENTER,
-                    text,
-                    semi(13.),
-                    if active || r.hovered() { TEXT } else { TEXT_2 },
-                );
-                if active {
-                    let id = ui.id().with(group(n));
-                    let x = spring::track(ui.ctx(), id.with("underline-x"), rect.left());
-                    let width = spring::track(ui.ctx(), id.with("underline-width"), rect.width());
-                    p.rect_filled(
-                        Rect::from_min_size(pos2(x, rect.bottom() - 2.), vec2(width, 2.)),
-                        1,
-                        ACCENT,
-                    );
-                }
-                if r.has_focus() {
-                    p.rect_stroke(
-                        rect,
-                        5,
-                        Stroke::new(1.5_f32, ACCENT_TEXT),
-                        StrokeKind::Inside,
-                    );
-                }
-                if widgets::fired(&r) && !active {
-                    let current = pages.iter().position(|&p| p == self.page);
-                    let next = pages.iter().position(|&p| p == n);
-                    self.go(ui.ctx(), n, if next > current { 1. } else { -1. });
-                }
+        let widths: Vec<f32> = pages
+            .iter()
+            .map(|&n| {
+                ui.ctx()
+                    .fonts_mut(|f| f.layout_no_wrap(NAMES[n].into(), semi(13.), TEXT).size().x)
+                    .ceil()
+                    + 24.
+            })
+            .collect();
+        let total: f32 = widths.iter().sum::<f32>() + 4.;
+        let (rect, _) = ui.allocate_exact_size(vec2(total, 28.), Sense::hover());
+        let p = ui.painter().clone();
+        let selected = pages
+            .iter()
+            .position(|&page| page == self.page)
+            .unwrap_or(0);
+        let id = ui.id().with(("section", group(self.page)));
+        let position = spring::track(ui.ctx(), id.with("x"), widths[..selected].iter().sum());
+        let width = spring::track(ui.ctx(), id.with("width"), widths[selected]);
+        p.rect_filled(
+            Rect::from_min_size(rect.min + vec2(position + 2., 2.), vec2(width, 24.)),
+            12,
+            FIELD,
+        );
+        let mut x = rect.left() + 2.;
+        for (i, &n) in pages.iter().enumerate() {
+            let active = n == self.page;
+            let text = NAMES[n];
+            let tab = Rect::from_min_size(pos2(x, rect.top() + 2.), vec2(widths[i], 24.));
+            x += widths[i];
+            let r = ui
+                .interact(tab, ui.id().with(("group-tab", text)), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            r.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, text));
+            let hover = tween(ui.ctx(), r.id.with("hover"), r.hovered() && !active, 0.12);
+            if hover > 0.01 {
+                p.rect_filled(tab, 12, Color32::from_white_alpha((hover * 16.) as u8));
             }
-        });
+            p.text(
+                tab.center(),
+                Align2::CENTER_CENTER,
+                text,
+                semi(13.),
+                if active || hover > 0.2 { TEXT } else { TEXT_2 },
+            );
+            if r.has_focus() {
+                p.rect_stroke(tab, 5, Stroke::new(2_f32, ACCENT), StrokeKind::Inside);
+            }
+            if widgets::fired(&r) && !active {
+                let current = pages.iter().position(|&p| p == self.page);
+                let next = pages.iter().position(|&p| p == n);
+                self.go(ui.ctx(), n, if next > current { 1. } else { -1. });
+            }
+        }
         ui.add_space(3.);
     }
 
@@ -118,17 +128,17 @@ impl App {
             );
             let (bar, _) = ui.allocate_exact_size(vec2(width - side * 2., 34.), Sense::hover());
             let p = ui.painter().clone();
-            p.rect_filled(bar, 17, CARD);
             let x = spring::track(&ctx, Id::new("nav-highlight"), index as f32);
             let center = |i: f32| bar.left_center() + vec2(3. + (i + 0.5) * stride, 0.);
+            let stretch = (index as f32 - x).abs().min(1.);
             p.rect_filled(
-                Rect::from_center_size(center(x), vec2(stride, 27.)),
-                14,
+                Rect::from_center_size(center(x) + vec2(0., 13.), vec2(5. + stretch * 17., 3.)),
+                2,
                 TEXT,
             );
             for (i, &page) in pages.iter().enumerate() {
                 let c = center(i as f32);
-                let rect = Rect::from_center_size(c, vec2(stride, 32.));
+                let rect = Rect::from_center_size(c, vec2(stride, 30.));
                 let label = group(page);
                 let button = ui
                     .interact(rect, ui.id().with(("nav", label)), Sense::click())
@@ -144,28 +154,31 @@ impl App {
                     _ => page_icon(page),
                 };
                 let hover = tween(&ctx, button.id, button.hovered(), 0.12);
+                let pressed = spring::track(
+                    &ctx,
+                    button.id.with("press"),
+                    if button.is_pointer_button_down_on() {
+                        1.
+                    } else {
+                        0.
+                    },
+                );
+                let proximity = (1. - (i as f32 - x).abs()).max(0.);
                 icons::draw(
                     &p,
                     icon,
-                    c,
-                    16. + hover,
-                    if (i as f32 - x).abs() < 0.5 {
-                        BG
-                    } else if button.hovered() {
+                    c - vec2(0., hover * 2. + proximity),
+                    19. + hover * 3. + proximity * 2. - pressed * 4.,
+                    if (i as f32 - x).abs() < 0.5 || (button.hovered() && hover > 0.2) {
                         TEXT
                     } else {
                         TEXT_2
                     },
                 );
                 if button.has_focus() {
-                    p.rect_stroke(
-                        rect,
-                        16,
-                        Stroke::new(1.5_f32, ACCENT_TEXT),
-                        StrokeKind::Inside,
-                    );
+                    p.rect_stroke(rect, 6, Stroke::new(2_f32, ACCENT), StrokeKind::Inside);
                 }
-                if button.clicked() && i != index {
+                if widgets::fired(&button) && i != index {
                     self.go(&ctx, page, if i > index { 1. } else { -1. });
                 }
             }
@@ -228,7 +241,7 @@ impl App {
                 24.
             };
             let art = Rect::from_center_size(pos2(r.left() + 42., y), Vec2::splat(side));
-            if let Some(tex) = &self.cover {
+            if let Some(tex) = self.cover.as_ref().filter(|_| !self.expanding_cover()) {
                 Image::new(tex).corner_radius(7).paint_at(ui, art);
                 p.rect_stroke(
                     art,
@@ -236,7 +249,7 @@ impl App {
                     Stroke::new(0.6_f32, Color32::from_white_alpha(40)),
                     StrokeKind::Inside,
                 );
-            } else {
+            } else if self.cover.is_none() {
                 p.rect_filled(art, CornerRadius::same(7), CARD_HI);
                 icons::draw(p, Icon::Music, art.center(), 13., TEXT);
             }

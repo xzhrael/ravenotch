@@ -26,8 +26,10 @@ AppMutex=Local\Ravenotch.Instance
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\target\package\release\ravenotch.exe"; DestDir: "{app}"; DestName: "Ravenotch.exe"; Flags: ignoreversion
 Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}"; DestName: "Inter-OFL.txt"; Flags: ignoreversion
+Source: "..\assets\*-MIT.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\Ravenotch"; Filename: "{app}\Ravenotch.exe"
