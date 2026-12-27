@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1
+
+### Fixed
+
+- Ravenotch now finds the standalone Codex CLI in its default Windows installation folder even when the current session's PATH is out of date. If you already signed in with ChatGPT through Codex, click the allowance indicator to refresh.
+
 ## 0.7.0
 
 ### Added

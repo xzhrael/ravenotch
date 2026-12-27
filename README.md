@@ -25,7 +25,7 @@ The build requires Rust with the MSVC toolchain. Inno Setup 6 is required only t
 
 ## Install
 
-Download `Ravenotch-0.7.0-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
+Download `Ravenotch-0.7.1-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
 
 The installer:
 
@@ -40,7 +40,7 @@ Uninstalling removes the application and its Start Menu shortcut. It keeps `%LOC
 
 ### Portable executable
 
-Download `Ravenotch-0.7.0-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
+Download `Ravenotch-0.7.1-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
 
 The `Ravenotch.exe` produced by the build also runs on its own. Keep `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
 
@@ -89,7 +89,7 @@ Windows with the same executable share one icon. Hover for side-by-side previews
 
 ### ChatGPT allowance
 
-Enable **Settings > Online services > Show remaining allowance via Codex**. Use **Sign in with ChatGPT via Codex** to complete the official sign-in. Ravenotch looks for the [Codex CLI](https://developers.openai.com/codex/cli/) on PATH or in `tools\codex.exe` beside the executable. The regular build and installer do not include Codex.
+Enable **Settings > Online services > Show remaining allowance via Codex**. Ravenotch uses your existing ChatGPT session in Codex. If needed, choose **Sign in with ChatGPT via Codex**. Ravenotch checks PATH, `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, then `tools\codex.exe` beside Ravenotch. Install the [Codex CLI](https://developers.openai.com/codex/cli/) separately.
 
 The compact indicator shows the percentage left in the first available rate-limit window. Click to refresh or change sides in Settings. Online services shows additional periods, reset times and credit balance when reported. `N/A` means no percentage was available. Plan limits may vary and cannot be converted into an exact token count.
 
@@ -221,7 +221,7 @@ The PowerShell scripts in `tests\` exercise the running app against an isolated 
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.7.0-Setup-x64.exe`. Git ignores `dist\` and `target\`.
+The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.7.1-Setup-x64.exe`. Git ignores `dist\` and `target\`.
 
 The installer definition is in `packaging\Ravenotch.iss`. It uses a stable application ID for upgrades and includes `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` beside the installed executable.
 

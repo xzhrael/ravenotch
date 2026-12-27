@@ -70,6 +70,10 @@ fn parse(data: &Value) -> Option<Report> {
 
 fn executable() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let standalone = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("Programs/OpenAI/Codex/bin/codex.exe"));
     let bundled = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.join("tools/codex.exe")));
@@ -86,6 +90,7 @@ fn executable() -> Option<PathBuf> {
                 nested.join("codex/codex.exe"),
             ]
         })
+        .chain(standalone)
         .chain(bundled)
         .find(|p| p.is_file())
 }
@@ -338,6 +343,12 @@ impl Usage {
             ui.ctx().request_repaint();
         }
     }
+}
+
+#[test]
+#[ignore = "requires a signed-in ChatGPT account and network access"]
+fn signed_in_protocol() {
+    assert!(fetch().is_ok_and(|report| report.remaining.is_some()));
 }
 
 #[test]
