@@ -257,11 +257,7 @@ impl Surface {
         let (w, h) = self.size;
         let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
         let [width, height, gap, progress] = app.island;
-        let rows = if height > 0. {
-            h
-        } else {
-            (app.shape.y.ceil() as usize).min(h)
-        };
+        let rows = panel_rows(app.shape.y, app.island, scale, h);
         // Include the previous extent once to erase pixels exposed by a collapse.
         let dirty = self.dirty_rows.max(rows).max(1).min(h);
         self.dirty_rows = rows;
@@ -278,9 +274,9 @@ impl Surface {
             let start = app.shape.y.ceil() as usize;
             let top = ((COMPACT_HEIGHT + gap) * scale).round() as usize;
             let top = top.max(start);
-            if top < h && src.len() >= w * h {
+            if top < rows && src.len() >= w * rows {
                 composite(
-                    &mut dst[top * w..],
+                    &mut dst[top * w..rows * w],
                     &src[top * w..],
                     w,
                     vec2(width, height) * scale,
@@ -435,6 +431,25 @@ impl Surface {
         }
     }
 }
+pub(super) fn panel_rows(panel: f32, island: [f32; 4], scale: f32, h: usize) -> usize {
+    let [_, height, gap, progress] = island;
+    let main = panel.ceil() as usize;
+    if height > 0. && progress > 0. {
+        let top = main.max(((COMPACT_HEIGHT + gap) * scale).round() as usize);
+        (top + (height * scale).ceil() as usize).min(h)
+    } else {
+        main.min(h)
+    }
+}
+
+#[test]
+fn banner_rows_cover_fractional_pixels_and_clip_to_surface() {
+    assert_eq!(panel_rows(34., [440., 101., 8., 1.], 1., 464), 143);
+    assert_eq!(panel_rows(42.5, [440., 101., 8., 1.], 1.25, 580), 180);
+    assert_eq!(panel_rows(450., [440., 101., 8., 0.4], 1., 464), 464);
+    assert_eq!(panel_rows(34., [28., 0., 0., 0.], 1., 464), 34);
+}
+
 pub fn liquid_width(width: f32, height: f32, progress: f32) -> f32 {
     // The compositor removes a shoulder on each side, even on floating surfaces.
     let shoulders = 2. * 14_f32.min(height * 0.43);

@@ -116,6 +116,21 @@ pub fn draw(p: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
     paint(p, center, size, color, icon as u8, false);
 }
 
+pub fn release_weather(ctx: &Context) {
+    ctx.data_mut(|data| {
+        for index in 0..15u8 {
+            let key = Id::new(("weather-frames", index));
+            if data
+                .get_temp::<Option<TextureHandle>>(key)
+                .flatten()
+                .is_some()
+            {
+                data.insert_temp(key, None::<TextureHandle>);
+            }
+        }
+    });
+}
+
 pub fn weather(p: &Painter, center: Pos2, size: f32, code: Option<u64>, day: bool) {
     let index = match code {
         Some(0) => u8::from(!day),
@@ -141,11 +156,15 @@ pub fn weather(p: &Painter, center: Pos2, size: f32, code: Option<u64>, day: boo
             crate::theme::TEXT_2,
         );
     } else if index < 15 && p.ctx().style().animation_time > 0. {
+        let rect = aligned(p, center, size);
+        if !p.is_visible() || !p.clip_rect().intersects(rect) {
+            return;
+        }
         let ctx = p.ctx();
         let key = Id::new(("weather-frames", index));
         const SIZE: usize = 576;
         const HEIGHT: usize = 864;
-        let sheet = match ctx.data(|data| data.get_temp::<TextureHandle>(key)) {
+        let sheet = match ctx.data(|data| data.get_temp::<Option<TextureHandle>>(key).flatten()) {
             Some(handle) => handle,
             None => {
                 const FRAMES: [&[u8]; 15] = [
@@ -173,23 +192,20 @@ pub fn weather(p: &Painter, center: Pos2, size: f32, code: Option<u64>, day: boo
                     ColorImage::from_rgba_unmultiplied([SIZE, HEIGHT], decoded.as_raw()),
                     TextureOptions::LINEAR,
                 );
-                ctx.data_mut(|data| data.insert_temp(key, sheet.clone()));
+                ctx.data_mut(|data| data.insert_temp(key, Some(sheet.clone())));
                 sheet
             }
         };
-        let rect = aligned(p, center, size);
-        if p.is_visible() && p.clip_rect().intersects(rect) {
-            let frame = (ctx.input(|i| i.time) * 16.) as usize % 96;
-            let uv = Rect::from_min_size(
-                pos2(
-                    (frame % 8) as f32 * 72. / SIZE as f32,
-                    (frame / 8) as f32 * 72. / HEIGHT as f32,
-                ),
-                Vec2::new(72. / SIZE as f32, 72. / HEIGHT as f32),
-            );
-            p.image(sheet.id(), rect, uv, Color32::WHITE);
-            ctx.request_repaint_after(std::time::Duration::from_millis(62));
-        }
+        let frame = (ctx.input(|i| i.time) * 16.) as usize % 96;
+        let uv = Rect::from_min_size(
+            pos2(
+                (frame % 8) as f32 * 72. / SIZE as f32,
+                (frame / 8) as f32 * 72. / HEIGHT as f32,
+            ),
+            Vec2::new(72. / SIZE as f32, 72. / HEIGHT as f32),
+        );
+        p.image(sheet.id(), rect, uv, Color32::WHITE);
+        ctx.request_repaint_after(std::time::Duration::from_millis(62));
     } else {
         paint(p, center, size, Color32::WHITE, index, true);
     }

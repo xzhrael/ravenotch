@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.2
+
+### Fixed
+
+- Right-clicking an app in **System tray** now opens its menu even if Explorer hasn't loaded the hidden icons yet. Ravenotch can briefly open and dismiss **Show hidden icons** without revealing the taskbar. It recognizes English and Indonesian button labels.
+
+### Changed
+
+- The auto-hidden Dock stops drawing and releases its window, icon cache and graphics buffers until the pointer returns to the bottom edge.
+- With **Release idle memory** enabled, Ravenotch frees weather animation frames when the panel closes and releases drawing buffers after compact clock and allowance updates.
+- Notification banners use smaller drawing buffers. Ravenotch checks for missed notifications less often when Windows sends change events and skips redundant media updates during steady playback.
+- `tests\measure.ps1 -AllProcesses` includes the taskbar recovery process in CPU and memory measurements.
+
 ## 0.7.1
 
 ### Fixed

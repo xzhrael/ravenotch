@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     ptr::{null, null_mut},
 };
+use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::{
     Foundation::*,
     System::{Registry::*, Threading::*},
@@ -453,6 +454,10 @@ impl Item<TextureHandle> {
 
 fn context_menu(name: &str, tooltip: &str) -> bool {
     use windows::Win32::System::Com::*;
+    static REQUEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_request) = REQUEST.try_lock() else {
+        return true;
+    };
     unsafe {
         if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
             return false;
@@ -463,35 +468,102 @@ fn context_menu(name: &str, tooltip: &str) -> bool {
     }
 }
 
-unsafe fn invoke_menu(name: &str, tooltip: &str) -> windows::core::Result<()> {
-    use windows::{
-        core::Interface,
-        Win32::{System::Com::*, UI::Accessibility::*},
-    };
-    let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+const OVERFLOW: &str = "TopLevelWindowForOverflowXamlIsland";
+const TASKBAR: &str = "Shell_TrayWnd";
+
+unsafe fn tray_elements(
+    automation: &IUIAutomation,
+    class: &str,
+    id: &str,
+) -> windows::core::Result<Option<IUIAutomationElementArray>> {
+    let root = FindWindowW(wide(class).as_ptr(), null());
+    if root.is_null() {
+        return Ok(None);
+    }
+    let bridge = FindWindowExW(
+        root,
+        null_mut(),
+        wide("Windows.UI.Composition.DesktopWindowContentBridge").as_ptr(),
+        null(),
+    );
+    if bridge.is_null() {
+        return Ok(None);
+    }
+    let parent = automation.ElementFromHandle(windows::Win32::Foundation::HWND(bridge))?;
     let cond = automation.CreatePropertyCondition(
         UIA_AutomationIdPropertyId,
-        &windows::Win32::System::Variant::VARIANT::from("NotifyItemIcon"),
+        &windows::Win32::System::Variant::VARIANT::from(id),
     )?;
+    parent.FindAll(TreeScope_Descendants, &cond).map(Some)
+}
+
+fn is_chevron(class: &str, label: &str) -> bool {
+    class == "SystemTray.AccentButton"
+        && matches!(
+            label.trim().to_lowercase().as_str(),
+            "show hidden icons" | "tampilkan ikon tersembunyi" | "tampilkan ikon yang tersembunyi"
+        )
+}
+
+unsafe fn load_overflow(automation: &IUIAutomation) -> windows::core::Result<()> {
+    let buttons = tray_elements(automation, TASKBAR, "SystemTrayIcon")?
+        .ok_or_else(windows::core::Error::empty)?;
+    for i in 0..buttons.Length()? {
+        let el = buttons.GetElement(i)?;
+        if !is_chevron(
+            &el.CurrentClassName()?.to_string(),
+            &el.CurrentName()?.to_string(),
+        ) {
+            continue;
+        }
+        let button = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)?;
+        let overflow = wide(OVERFLOW);
+        let visible = || {
+            let h = FindWindowW(overflow.as_ptr(), null());
+            !h.is_null() && IsWindowVisible(h) != 0
+        };
+        // Explorer creates the overflow bridge on first use and retains it after dismissal.
+        let already_open = visible();
+        if !already_open {
+            button.Invoke()?;
+        }
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(20));
+            if visible()
+                && tray_elements(automation, OVERFLOW, "NotifyItemIcon")
+                    .is_ok_and(|icons| icons.is_some_and(|a| a.Length().unwrap_or(0) > 0))
+            {
+                break;
+            }
+        }
+        if !already_open && visible() {
+            button.Invoke()?;
+            for _ in 0..20 {
+                if !visible() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        return Ok(());
+    }
+    Err(windows::core::Error::empty())
+}
+
+unsafe fn invoke_menu(name: &str, tooltip: &str) -> windows::core::Result<()> {
+    use windows::{core::Interface, Win32::System::Com::*};
+    let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
     let mut found = None;
-    // The Win11 overflow bridge remains accessible after Explorer hides it.
-    // Ask the icon itself for its menu without toggling the taskbar flyout.
-    for class in ["Shell_TrayWnd", "TopLevelWindowForOverflowXamlIsland"] {
-        let root = FindWindowW(wide(class).as_ptr(), null());
-        if root.is_null() {
-            continue;
+    for class in [TASKBAR, OVERFLOW] {
+        let mut icons = tray_elements(&automation, class, "NotifyItemIcon")?;
+        if class == OVERFLOW
+            && found.is_none()
+            && icons.as_ref().is_none_or(|a| a.Length().unwrap_or(0) == 0)
+        {
+            load_overflow(&automation)?;
+            icons = tray_elements(&automation, OVERFLOW, "NotifyItemIcon")?;
         }
-        let bridge = FindWindowExW(
-            root,
-            null_mut(),
-            wide("Windows.UI.Composition.DesktopWindowContentBridge").as_ptr(),
-            null(),
-        );
-        if bridge.is_null() {
-            continue;
-        }
-        let parent = automation.ElementFromHandle(windows::Win32::Foundation::HWND(bridge))?;
-        let icons = parent.FindAll(TreeScope_Descendants, &cond)?;
+        let Some(icons) = icons else { continue };
         for i in 0..icons.Length()? {
             let el = icons.GetElement(i)?;
             let label = el.CurrentName()?.to_string();
@@ -507,6 +579,41 @@ unsafe fn invoke_menu(name: &str, tooltip: &str) -> windows::core::Result<()> {
         .ok_or_else(windows::core::Error::empty)?
         .cast::<IUIAutomationElement3>()?
         .ShowContextMenu()
+}
+
+#[test]
+fn only_invoke_the_hidden_icons_button() {
+    assert!(is_chevron("SystemTray.AccentButton", "Show Hidden Icons"));
+    assert!(is_chevron(
+        "SystemTray.AccentButton",
+        "Tampilkan ikon tersembunyi"
+    ));
+    assert!(!is_chevron("SystemTray.AccentButton", "Quick Settings"));
+    assert!(!is_chevron("SystemTray.NormalButton", "Show hidden icons"));
+}
+
+#[test]
+#[ignore = "Opens and dismisses Windows 11 hidden icons; requires a hidden taskbar"]
+fn load_tray_with_hidden_taskbar() {
+    use windows::Win32::System::Com::*;
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        {
+            let taskbar = FindWindowW(wide(TASKBAR).as_ptr(), null());
+            assert!(!taskbar.is_null() && IsWindowVisible(taskbar) == 0);
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            load_overflow(&automation).unwrap();
+            let overflow = FindWindowW(wide(OVERFLOW).as_ptr(), null());
+            assert!(!overflow.is_null() && IsWindowVisible(overflow) == 0);
+            assert_eq!(IsWindowVisible(taskbar), 0);
+            let icons = tray_elements(&automation, OVERFLOW, "NotifyItemIcon")
+                .unwrap()
+                .unwrap();
+            assert!(icons.Length().unwrap() > 0);
+        }
+        CoUninitialize();
+    }
 }
 
 fn matches_icon(label: &str, tooltip: &str, name: &str) -> bool {

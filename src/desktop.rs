@@ -22,6 +22,8 @@ impl From<access::Event> for Wake {
 }
 struct Desktop {
     dock: Option<AuxWindow>,
+    dock_edge: Option<dock::RevealEdge>,
+    edge_at: Instant,
     search: Option<AuxWindow>,
     settings: Option<AuxWindow>,
     proxy: EventLoopProxy<Wake>,
@@ -193,6 +195,9 @@ impl AuxWindow {
             close = ctx.input(|i| i.key_pressed(Key::Escape)) && !popup_open(ctx);
             v.app.settings_window(ctx, &v.ctx, &mut self.section);
         });
+        if self.dock.as_ref().is_some_and(|d| d.sleeping.is_some()) {
+            return false;
+        }
         self.state
             .handle_platform_output(&self.window, output.platform_output);
         let prim = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -322,13 +327,24 @@ impl View {
             || self.app.state["notifications"] != true
         {
             self.closing_preview = None;
-        } else if let Some(height) = old_preview.filter(|_| self.pixels.len() == w * h) {
+        } else if let Some(height) =
+            old_preview.filter(|_| self.surface.as_ref().is_some_and(|s| s.size == (w, h)))
+        {
             let start = (((COMPACT_HEIGHT + 8.) * output.pixels_per_point).round() as usize).min(h);
-            let end = (start + (height.min(75.) * output.pixels_per_point) as usize).min(h);
-            self.closing_preview = Some((w, self.pixels[start * w..end * w].to_vec()));
+            let end = (start + (height.min(75.) * output.pixels_per_point) as usize)
+                .min(self.pixels.len() / w);
+            if start < end {
+                self.closing_preview = Some((w, self.pixels[start * w..end * w].to_vec()));
+            }
         }
-        let rows = if !self.app.open && self.outgoing.is_none() && progress <= 0. {
-            (self.app.shape.y.ceil() as usize).clamp(1, h)
+        let rows = if !self.app.open && self.outgoing.is_none() {
+            surface::panel_rows(
+                self.app.shape.y,
+                self.app.island,
+                output.pixels_per_point,
+                h,
+            )
+            .max(1)
         } else {
             h
         };
@@ -410,6 +426,19 @@ impl View {
         } else {
             eprintln!("Unable to allocate the notch bitmap.");
             el.exit();
+        }
+        // Windows retains the uploaded image between isolated clock and quota updates.
+        if self.trimmed
+            && self.app.state["memorySaver"] != false
+            && !self.app.compact_music()
+            && !self.app.compact_timer()
+            && self.outgoing.is_none()
+            && self.app.reveal == 1.
+            && rows == (COMPACT_HEIGHT * output.pixels_per_point).round() as usize
+            && self.ctx.input(|i| i.pointer.hover_pos().is_none())
+        {
+            self.surface = None;
+            self.pixels = Vec::new();
         }
     }
 }
@@ -541,6 +570,10 @@ impl ApplicationHandler<Wake> for Desktop {
                 }
                 WindowEvent::RedrawRequested => {
                     if !s.draw(v) {
+                        if let Some(dock) = &s.dock {
+                            self.dock_edge = dock.sleeping;
+                            self.edge_at = Instant::now();
+                        }
                         *aux = None;
                     }
                 }
@@ -573,6 +606,10 @@ impl ApplicationHandler<Wake> for Desktop {
                 let layout = v.app.layout;
                 let checking = v.app.usage.checking();
                 v.draw(el);
+                if checking && !v.app.usage.checking() && !v.app.open {
+                    v.trimmed = false;
+                    v.idle_since = Some(Instant::now());
+                }
                 if std::mem::take(&mut v.app.search_requested) {
                     if let Some(s) = &mut self.search {
                         if let Some(search) = &mut s.search {
@@ -643,7 +680,10 @@ impl ApplicationHandler<Wake> for Desktop {
                 let app = &mut v.app;
                 let old = app.fullscreen;
                 if now >= self.fullscreen_at {
-                    app.fullscreen = native::fullscreen(app.h, app.display().rect);
+                    let rect = App::monitor(&app.monitors, &app.state)
+                        .map(|m| m.rect)
+                        .unwrap_or_default();
+                    app.fullscreen = native::fullscreen(app.h, rect);
                     self.fullscreen_at = now + Duration::from_millis(240);
                 }
                 if app.should_hide(v.ctx.pixels_per_point()) != app.hidden || old != app.fullscreen
@@ -653,18 +693,40 @@ impl ApplicationHandler<Wake> for Desktop {
                 if app.hidden && !app.fullscreen {
                     self.visibility_at = now + Duration::from_millis(65);
                 }
+            }
+        }
+        if now >= self.edge_at {
+            self.edge_at = now + Duration::from_millis(250);
+            if let Some(v) = &self.view {
+                let app = &v.app;
+                if app.state["dockAuto"] != true || app.state["dock"] == false {
+                    self.dock_edge = None;
+                }
                 if app.state["dock"] == false || app.fullscreen {
                     self.dock = None;
                 } else if self.dock.is_none() {
-                    self.dock = AuxWindow::new(el, self.proxy.clone(), app, KindOfWindow::Dock);
-                    if let Some(s) = &self.dock {
-                        s.window.request_redraw();
-                        if let Ok(RawWindowHandle::Win32(handle)) =
-                            s.window.window_handle().map(|h| h.as_raw())
+                    if let Some(edge) = self.dock_edge {
+                        self.edge_at = now + Duration::from_millis(65);
+                        if App::monitor(&app.monitors, &app.state)
+                            .is_some_and(|display| edge.active(display, v.ctx.pixels_per_point()))
                         {
-                            unsafe {
-                                use windows_sys::Win32::UI::WindowsAndMessaging::*;
-                                ShowWindow(handle.hwnd.get() as native::Handle, SW_SHOWNOACTIVATE);
+                            self.dock_edge = None;
+                        }
+                    }
+                    if self.dock_edge.is_none() {
+                        self.dock = AuxWindow::new(el, self.proxy.clone(), app, KindOfWindow::Dock);
+                        if let Some(s) = &self.dock {
+                            s.window.request_redraw();
+                            if let Ok(RawWindowHandle::Win32(handle)) =
+                                s.window.window_handle().map(|h| h.as_raw())
+                            {
+                                unsafe {
+                                    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+                                    ShowWindow(
+                                        handle.hwnd.get() as native::Handle,
+                                        SW_SHOWNOACTIVATE,
+                                    );
+                                }
                             }
                         }
                     }
@@ -706,7 +768,7 @@ impl ApplicationHandler<Wake> for Desktop {
             }
             self.date = date;
         }
-        let mut check_at = self.check_at.min(self.visibility_at);
+        let mut check_at = self.check_at.min(self.visibility_at).min(self.edge_at);
         for s in self
             .settings
             .iter_mut()
@@ -741,6 +803,8 @@ pub fn run() {
     let el = EventLoop::<Wake>::with_user_event().build().unwrap();
     let mut desktop = Desktop {
         dock: None,
+        dock_edge: None,
+        edge_at: Instant::now(),
         search: None,
         settings: None,
         proxy: el.create_proxy(),

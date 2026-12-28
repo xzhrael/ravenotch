@@ -25,7 +25,7 @@ The build requires Rust with the MSVC toolchain. Inno Setup 6 is required only t
 
 ## Install
 
-Download `Ravenotch-0.7.1-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
+Download `Ravenotch-0.7.2-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
 
 The installer:
 
@@ -40,9 +40,9 @@ Uninstalling removes the application and its Start Menu shortcut. It keeps `%LOC
 
 ### Portable executable
 
-Download `Ravenotch-0.7.1-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
+Download `Ravenotch-0.7.2-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
 
-The `Ravenotch.exe` produced by the build also runs on its own. Keep `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
+The `Ravenotch.exe` produced by the build also runs on its own. Keep `LICENSE.txt`, `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
 
 The application icon is the original vector mark in `assets/icon.svg`: a flat warm-white rounded tile with a single dark raven-head silhouette. `packaging/app-icon.cjs` exports it to a multi-resolution `assets/ravenotch.ico`, with small sizes for the tray, and a 64-pixel `assets/app-icon.png` used beside the Ravenotch title in Settings. The ICO is embedded in the executable, shortcuts, notification area, Settings title bar, and installer.
 
@@ -87,6 +87,10 @@ Open **Settings > Dock** to change icon size, spacing, magnification, bounce, la
 
 Windows with the same executable share one icon. Hover for side-by-side previews and click a preview to restore that window. Click a grouped icon for a list of all its windows. Drag any icon, including File Explorer and Recycle Bin, to change its position. Right-click to pin up to 12 apps. Ravenotch saves the order separately from pins. Apps that require a special launcher may not reopen from their executable alone.
 
+### Idle memory
+
+When the Dock finishes hiding, Ravenotch releases its window, icon cache and drawing buffers. It checks the pointer position to know when to show the Dock again. **Release idle memory** also frees cached weather animations when you close the panel. Memory use rises while panels, previews or animations are visible.
+
 ### ChatGPT allowance
 
 Enable **Settings > Online services > Show remaining allowance via Codex**. Ravenotch uses your existing ChatGPT session in Codex. If needed, choose **Sign in with ChatGPT via Codex**. Ravenotch checks PATH, `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, then `tools\codex.exe` beside Ravenotch. Install the [Codex CLI](https://developers.openai.com/codex/cli/) separately.
@@ -97,7 +101,9 @@ The compact indicator shows the percentage left in the first available rate-limi
 
 Open **System > Taskbar** to switch windows. Hover over an icon for its title. Drag icons horizontally to change their order in Ravenotch for this session. Right-click to manage the window.
 
-The chevron beside Settings opens **System tray** inside Ravenotch. Each time you open it, Ravenotch matches Windows' cached icons to running apps and checks that Explorer still lists each icon. Some apps may be missing or show an older icon. Click to switch to an available window, or click Ravenotch to open Settings. Right-click to request the app's own tray menu. If Explorer hasn't loaded the hidden icons yet, open the Windows tray once after signing in. Icons with ambiguous names or without menu support may be unavailable. Press Escape to dismiss the dropdown.
+The chevron beside Settings opens **System tray** inside Ravenotch. Each time you open it, Ravenotch matches Windows' cached icons to running apps and checks that Explorer still lists each icon. Some apps may be missing or show an older icon. Click to switch to an available window, or click Ravenotch to open Settings. Press Escape to dismiss the dropdown.
+
+Right-click an icon to open the app's own tray menu. If Explorer hasn't loaded the icons yet, Ravenotch briefly opens and dismisses **Show hidden icons**. The taskbar stays hidden. Ravenotch recognizes the English and Indonesian labels for this button. Apps with ambiguous icon names or no tray menu may be unavailable.
 
 **Settings > General > Hide the Windows taskbar** hides the taskbar on all monitors without changing the Windows auto-hide preference. Ravenotch keeps the Taskbar tab available while this is enabled. Turn the switch off or quit Ravenotch to restore the taskbar. A helper process restores the hidden bars if Ravenotch exits unexpectedly.
 
@@ -207,10 +213,12 @@ The default test suite has no network dependency. It covers settings validation 
 An optional live test sends public test phrases to Open-Meteo and MyMemory. Run it only when you intend to contact those services:
 
 ```powershell
-cargo test --locked --release -- --ignored
+cargo test --locked --release online::services -- --ignored --exact
 ```
 
 The PowerShell scripts in `tests\` exercise the running app against an isolated `%LOCALAPPDATA%`. `window.ps1` drives the real window and takes captures in `%TEMP%\RavenotchTests`; `measure.ps1` samples CPU time and private working set for the launched test process. They expect a build at `target\release\ravenotch.exe`. Quit any running copy of Ravenotch before using them so the test instance can acquire the single-instance mutex.
+
+To measure the current session instead, run `.\tests\measure.ps1 -AllProcesses -Seconds 300`. This includes Ravenotch’s taskbar recovery process when present. It reports average CPU across logical processors, sampled private working set, total working set and committed private memory. Shared pages can appear in both processes. External programs such as Codex are excluded. Measure compact idle time separately from startup, animation, Search and open panels.
 
 ## Package for distribution
 
@@ -221,7 +229,7 @@ The PowerShell scripts in `tests\` exercise the running app against an isolated 
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.7.1-Setup-x64.exe`. Git ignores `dist\` and `target\`.
+The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.7.2-Setup-x64.exe`. Git ignores `dist\` and `target\`.
 
 The installer definition is in `packaging\Ravenotch.iss`. It uses a stable application ID for upgrades and includes `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` beside the installed executable.
 

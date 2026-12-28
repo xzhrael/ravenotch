@@ -231,6 +231,39 @@ fn read(
     };
     Ok((tr, cover))
 }
+fn follows_clock(previous: &Track, current: &Track, elapsed: Duration) -> bool {
+    if !previous.playing || !current.playing || previous.duration <= 0 {
+        return false;
+    }
+    let expected =
+        (previous.position_ms + elapsed.as_millis() as i64).min(previous.duration * 1000);
+    if expected.abs_diff(current.position_ms) > 200 {
+        return false;
+    }
+    let mut projected = previous.clone();
+    projected.position_ms = current.position_ms;
+    projected == *current
+}
+
+#[test]
+fn only_ignore_predictable_playback_ticks() {
+    let last = Track {
+        playing: true,
+        duration: 200,
+        position_ms: 10_000,
+        ..Default::default()
+    };
+    let mut next = last.clone();
+    let dt = Duration::from_secs(2);
+    next.position_ms = 12_015;
+    assert!(follows_clock(&last, &next, dt));
+    next.position_ms = 40_000;
+    assert!(!follows_clock(&last, &next, dt));
+    next.position_ms = 12_000;
+    next.title = "New track".into();
+    assert!(!follows_clock(&last, &next, dt));
+}
+
 pub fn worker(out: Sender<Event>, ctx: Context) -> std::sync::Arc<Sender<Command>> {
     let (tx, rx) = channel();
     let tx = std::sync::Arc::new(tx);
@@ -244,6 +277,7 @@ pub fn worker(out: Sender<Event>, ctx: Context) -> std::sync::Arc<Sender<Command
         }
         let mut manager = None;
         let mut old = Track::default();
+        let mut last_update = Instant::now();
         let mut chosen = String::new();
         let mut cmd = Command::Refresh;
         let mut rechecks = 0;
@@ -271,8 +305,10 @@ pub fn worker(out: Sender<Event>, ctx: Context) -> std::sync::Arc<Sender<Command
                     None,
                 )
             });
-            if old != track {
+            // The player and synced lyrics already extrapolate from the last position.
+            if old != track && !follows_clock(&old, &track, last_update.elapsed()) {
                 old = track.clone();
+                last_update = Instant::now();
                 if out.send(Event::Media(track, cover)).is_err() {
                     break;
                 }

@@ -346,6 +346,9 @@ impl App {
         }
     }
     fn set_open(&mut self, ctx: &Context, on: bool) {
+        if self.open && !on && self.state["memorySaver"] != false {
+            icons::release_weather(ctx);
+        }
         self.power = power::Menu::Closed;
         self.wallpaper.open = false;
         self.notifications.dismiss(ctx);
@@ -417,9 +420,7 @@ impl App {
             match evt {
                 Event::TrayUnavailable => {
                     self.tray.cancel_handoff();
-                    self.notice =
-                        "Tray menu unavailable. Open Windows’ hidden icons once, then try again."
-                            .into()
+                    self.notice = "Couldn’t open this app’s tray menu.".into()
                 }
                 Event::Wallpaper => {
                     if self.wallpaper.open {

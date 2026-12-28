@@ -163,6 +163,7 @@ impl Drop for Thumbs {
 #[derive(Default)]
 pub struct Dock {
     pub blur_rect: Option<Rect>,
+    pub sleeping: Option<RevealEdge>,
     bounds: (i32, i32, i32, i32),
     refreshed: Option<Instant>,
     windows: Vec<(usize, String)>,
@@ -177,6 +178,42 @@ pub struct Dock {
     screen_bottom: i32,
     last_hover: Option<Instant>,
     thumbs: Thumbs,
+}
+
+#[derive(Clone, Copy)]
+pub struct RevealEdge {
+    half_width: f32,
+}
+
+fn work_area(display: &native::Display) -> RECT {
+    let mut info = MONITORINFO::default();
+    info.cbSize = std::mem::size_of_val(&info) as u32;
+    if unsafe { GetMonitorInfoW(display.id as HMONITOR, &mut info) } != 0 {
+        info.rcWork
+    } else {
+        display.rect
+    }
+}
+
+impl RevealEdge {
+    fn contains(&self, dx: f32, dy: f32, screen_dy: f32) -> bool {
+        dx.abs() < self.half_width
+            && screen_dy > 0.
+            && (screen_dy <= 5. || (0. ..=5.).contains(&dy))
+    }
+
+    pub fn active(&self, display: &native::Display, scale: f32) -> bool {
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return false;
+        }
+        let area = work_area(display);
+        self.contains(
+            (cursor.x - (area.left + area.right) / 2) as f32 / scale,
+            (area.bottom - cursor.y) as f32 / scale,
+            (display.rect.bottom - cursor.y) as f32 / scale,
+        )
+    }
 }
 
 struct Entry {
@@ -340,13 +377,7 @@ fn wave(distance: f32) -> f32 {
 impl Dock {
     pub fn position(&mut self, owner: HWND, app: &App, scale: f32) {
         let display = app.display();
-        let mut info = MONITORINFO::default();
-        info.cbSize = std::mem::size_of_val(&info) as u32;
-        let mut r = if unsafe { GetMonitorInfoW(display.id as HMONITOR, &mut info) } != 0 {
-            info.rcWork
-        } else {
-            display.rect
-        };
+        let mut r = work_area(&display);
         self.screen_bottom = display.rect.bottom;
         let w = (r.right - r.left).min((WIDTH * scale).round() as i32);
         let h = (HEIGHT * scale).round() as i32;
@@ -487,8 +518,15 @@ impl Dock {
             let (left, top, w, h) = self.bounds;
             let dx = (cursor.x - left - w / 2).abs() as f32 / ctx.pixels_per_point();
             let dy = (top + h - cursor.y) as f32 / ctx.pixels_per_point();
-            let near = dx < step * n as f32 * 0.5 + 32. && cursor.y < self.screen_bottom;
-            let edge = (0. ..=5.).contains(&dy) || self.screen_bottom - cursor.y <= 5;
+            let trigger = RevealEdge {
+                half_width: step * n as f32 * 0.5 + 32.,
+            };
+            let near = dx < trigger.half_width && cursor.y < self.screen_bottom;
+            let edge = trigger.contains(
+                dx,
+                dy,
+                (self.screen_bottom - cursor.y) as f32 / ctx.pixels_per_point(),
+            );
             let auto = app.state["dockAuto"] == true;
             let last = self.last_inside.get_or_insert(now);
             let delay = Duration::from_millis(DELAY.get(&app.state) as u64);
@@ -512,6 +550,7 @@ impl Dock {
             };
             if hidden >= 1. {
                 self.blur_rect = None;
+                self.sleeping = Some(trigger);
                 return;
             }
             let base = area.bottom() - 21. + (stride + 40.) * (1. - enter + hidden);
@@ -882,6 +921,16 @@ fn restore(handle: usize) {
         }
         SetForegroundWindow(hwnd);
     }
+}
+
+#[test]
+fn dock_wakes_at_work_area_and_screen_edges() {
+    let edge = RevealEdge { half_width: 140. };
+    assert!(edge.contains(-130., 3., 51.));
+    assert!(edge.contains(50., -47., 1.));
+    assert!(!edge.contains(200., 0., 1.));
+    assert!(!edge.contains(0., -48., 0.));
+    assert!(!edge.contains(0., 50., 98.));
 }
 
 #[test]

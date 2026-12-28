@@ -193,7 +193,12 @@ fn listen(tx: Sender<Command>, rx: Receiver<Command>, post: impl Fn(Update)) -> 
             Ok(())
         });
     let token = listener.NotificationChanged(&handler).ok();
-    let interval = Duration::from_millis(900);
+    // Keep a slow reconciliation scan when Windows delivers changes directly.
+    let interval = if token.is_some() {
+        Duration::from_secs(15)
+    } else {
+        Duration::from_millis(900)
+    };
     let mut targets = VecDeque::new();
     loop {
         match rx.recv_timeout(interval) {
