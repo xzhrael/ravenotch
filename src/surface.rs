@@ -235,9 +235,13 @@ impl Surface {
         // The DIB is top-down BGRA, the same format as the software renderer.
         unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) }
     }
-    pub fn dock(&mut self, hwnd: HWND, blur_rect: Option<Rect>, scale: f32) -> bool {
+    pub fn dock(&mut self, hwnd: HWND, blur_rect: Option<Rect>, scale: f32, drawer: f32) -> bool {
         let (w, h) = self.size;
-        self.backdrop.dock(hwnd, blur_rect, scale, w, h);
+        if drawer > 0. {
+            self.backdrop.fullscreen(hwnd, w, h, drawer);
+        } else {
+            self.backdrop.dock(hwnd, blur_rect, scale, w, h);
+        }
         self.upload(hwnd, 1.)
     }
     pub fn present(

@@ -73,6 +73,16 @@ fn bands(pixels: &[[u8; 4]], w: usize) -> Vec<[i32; 4]> {
 pub struct Backdrop(Option<Pane>);
 
 impl Backdrop {
+    pub fn fullscreen(&mut self, window: HWND, width: usize, height: usize, opacity: f32) {
+        self.show(
+            window,
+            width,
+            height,
+            0,
+            opacity,
+            vec![[0, 0, width as i32, height as i32]],
+        );
+    }
     pub fn dock(
         &mut self,
         window: HWND,

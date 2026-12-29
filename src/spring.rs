@@ -41,6 +41,16 @@ pub struct Visibility {
 }
 
 impl Visibility {
+    pub fn revealing(now: Instant) -> Self {
+        Self {
+            axis: Spring {
+                target: 1.,
+                ..Default::default()
+            },
+            last: Some(now),
+        }
+    }
+
     pub fn sample(&mut self, now: Instant, hidden: bool, motion: bool) -> (f32, bool) {
         let axis = &mut self.axis;
         let last = self.last.replace(now);
@@ -161,6 +171,28 @@ mod tests {
         panel.sample(end, MINI, false, true);
         let (v, _) = panel.sample(end + Duration::from_millis(80), MINI, false, true);
         assert!(fraction(v, 1) < fraction(v, 0));
+    }
+
+    #[test]
+    fn drawer_opens_from_rest_and_closes_faster() {
+        let start = Instant::now();
+        let mut v = Visibility::revealing(start);
+        assert_eq!(v.sample(start, false, true), (0., true));
+        let dt = Duration::from_millis(75);
+        let (opening, moving) = v.sample(start + dt, false, true);
+        assert!(moving && (0.1..0.9).contains(&opening));
+        let end = start + Duration::from_millis(500);
+        assert_eq!(v.sample(end, false, true), (1., false));
+        v.sample(end, true, true);
+        let (closing, moving) = v.sample(end + dt, true, true);
+        assert!(moving && closing > 0. && closing < 1. - opening);
+        assert_eq!(
+            v.sample(end + Duration::from_millis(300), true, true),
+            (0., false)
+        );
+        let mut reduced = Visibility::revealing(start);
+        assert_eq!(reduced.sample(start, false, false), (1., false));
+        assert_eq!(reduced.sample(start, true, false), (0., false));
     }
 
     #[test]

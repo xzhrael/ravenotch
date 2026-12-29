@@ -40,6 +40,8 @@ The Dock follows the [macOS Desktop & Dock settings](https://support.apple.com/g
 
 The App Drawer covers the Dock display with a dark blur. The compact notch remains visible. Search stays above the Dock as the grid scrolls. Windows utilities share folders by default. Dragging one app onto another creates a local folder. Dragging an app to the Dock shows a blue insertion line. The grid button never moves or enters the overflow menu.
 
+The grid expands from 94% around a point below its center, echoing the spreading dots on the Dock button. Search rises 12 points as the desktop dims and blurs. Closing uses a faster spring, keeping icons visible until they fade back toward the Dock. Clicking the grid button mid-transition reverses the motion without reloading the catalog. Windows reduced motion skips both transitions.
+
 The Usage Island separates from the percentage dial on either side of the notch. It shares the notification spring and gap. A notification takes the center position until the queue clears, then the allowance returns below the dial. The circular arrow refreshes the cached report. Only Control Center uses filled graphite groups around its devices, levels and shortcuts.
 
 The Focus selector reserves room below the field for up to three 30-point rows. Longer lists scroll within that space. The ChatGPT dial matches the compact island’s height and sits 3 points from its visible edge. Small percent signs leave room for semibold digits. The arc moves to the reported balance, with a bright tip for reading partial values. Mint turns amber at 25% and coral at 10%. A segmented track distinguishes missing data from zero.

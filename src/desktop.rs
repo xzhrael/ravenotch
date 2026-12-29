@@ -215,7 +215,7 @@ impl AuxWindow {
         self.state
             .handle_platform_output(&self.window, output.platform_output);
         let prim = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        let pixels = if self.dock.is_some() {
+        let pixels = if let Some(dock) = &self.dock {
             if self.surface.as_ref().map(|s| s.size) != Some((w, h)) {
                 self.surface = surface::Surface::new(w, h);
             }
@@ -223,7 +223,8 @@ impl AuxWindow {
                 return false;
             };
             let pixels = surface.dock_pixels();
-            pixels.fill([0; 4]);
+            // Clear directly to the dimmed desktop color to avoid a full-screen blend.
+            pixels.fill([0, 0, 0, (188. * dock.drawer_progress).round() as u8]);
             pixels
         } else {
             self.pixels.resize(w * h, [0; 4]);
@@ -237,11 +238,14 @@ impl AuxWindow {
             output.pixels_per_point,
         );
         if let Some(dock) = &self.dock {
-            if !self
-                .surface
-                .as_mut()
-                .is_some_and(|s| s.dock(hwnd, dock.blur_rect, output.pixels_per_point))
-            {
+            if !self.surface.as_mut().is_some_and(|s| {
+                s.dock(
+                    hwnd,
+                    dock.blur_rect,
+                    output.pixels_per_point,
+                    dock.drawer_progress,
+                )
+            }) {
                 return false;
             }
         } else if let Some(search) = &mut self.search {

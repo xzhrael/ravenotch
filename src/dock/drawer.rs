@@ -7,7 +7,9 @@ use std::sync::{
 };
 
 pub(super) struct Drawer {
-    opened: Instant,
+    visibility: spring::Visibility,
+    pub closing: bool,
+    grid_since: Instant,
     apps: Vec<Item>,
     loading: bool,
     query: String,
@@ -65,8 +67,11 @@ impl Drawer {
                 }
             }
         });
+        let now = Instant::now();
         Self {
-            opened: Instant::now(),
+            visibility: spring::Visibility::revealing(now),
+            closing: false,
+            grid_since: now,
             apps: vec![],
             defaults: Groups::new(),
             folder: None,
@@ -83,6 +88,20 @@ impl Drawer {
             stop,
             drag: None,
         }
+    }
+    pub fn set_closing(&mut self, closing: bool) {
+        if self.closing != closing {
+            self.drag = None;
+            self.closing = closing;
+            self.visibility.sample(Instant::now(), closing, true);
+        }
+    }
+    pub fn sample(&mut self, ctx: &Context, motion: bool) -> f32 {
+        let (progress, moving) = self.visibility.sample(Instant::now(), self.closing, motion);
+        if moving {
+            ctx.request_repaint();
+        }
+        progress
     }
     pub fn escape(&mut self) -> bool {
         if self.drag.take().is_some() || self.rename.take().is_some() {
@@ -107,7 +126,7 @@ impl Drawer {
         self.query.clear();
         self.selected = 0;
         self.offset = 0.;
-        self.opened = Instant::now();
+        self.grid_since = Instant::now();
     }
     pub fn grouped(&self, item: &Item, state: &Value) -> bool {
         folders::group(&item.target, state, &self.defaults).is_some()
@@ -200,13 +219,15 @@ impl Drawer {
                     .desired_width(width - 65.)
                     .char_limit(36),
             );
-            edit.request_focus();
+            if !self.closing {
+                edit.request_focus();
+            }
             if edit.changed() {
                 self.name_error = false;
             }
             let check =
                 widgets::icon_button(&mut header, icons::Icon::Check, "Save folder name", 28.);
-            if check.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+            if !blocked && (check.clicked() || ui.input(|i| i.key_pressed(Key::Enter))) {
                 if folders::rename(state, &self.defaults, &name, draft) {
                     self.folder = Some(draft.trim().into());
                     self.rename = None;
@@ -261,35 +282,42 @@ impl Drawer {
         &mut self,
         ui: &mut Ui,
         bar: Rect,
+        reveal: f32,
         blocked: bool,
         state: &mut Value,
     ) -> DrawerAction {
-        if let Ok((list, defaults)) = self.catalog.try_recv() {
-            self.apps = list;
-            self.defaults = defaults;
-            self.loading = false;
-        }
-        for (target, image) in self.results.try_iter() {
-            self.images.insert(
-                target,
-                Some(
-                    ui.ctx()
-                        .load_texture("app-icon", image, TextureOptions::LINEAR),
-                ),
-            );
+        if !self.closing {
+            if let Ok((list, defaults)) = self.catalog.try_recv() {
+                self.apps = list;
+                self.defaults = defaults;
+                self.loading = false;
+                self.grid_since = Instant::now();
+            }
+            for (target, image) in self.results.try_iter() {
+                self.images.insert(
+                    target,
+                    Some(
+                        ui.ctx()
+                            .load_texture("app-icon", image, TextureOptions::LINEAR),
+                    ),
+                );
+            }
         }
         let area = ui.max_rect();
+        let ui = &mut ui.new_child(UiBuilder::new().id_salt("drawer").max_rect(area));
+        ui.set_opacity(reveal);
+        let blocked = blocked || self.closing;
         let p = ui.painter().clone();
         let center = area.center().x;
         let search = Rect::from_center_size(
-            pos2(center, bar.top() - 67.),
+            pos2(center, bar.top() - 67. + 12. * (1. - reveal)),
             vec2(432_f32.min(area.width() - 50.), 46.),
         );
         let width = (area.width() - 56.).min(1240.);
         let cols = ((width / 132.).floor() as usize).max(1);
         let stride = width / cols as f32;
-        let progress = if ui.ctx().style().animation_time > 0. {
-            spring::ease(self.opened.elapsed().as_secs_f32() / 0.24)
+        let progress = if ui.ctx().style().animation_time > 0. && !self.loading {
+            spring::ease(self.grid_since.elapsed().as_secs_f32() / 0.24)
         } else {
             1.
         };
@@ -297,11 +325,8 @@ impl Drawer {
             ui.ctx().request_repaint();
         }
         let mut grid = Rect::from_min_max(
-            pos2(
-                center - width / 2.,
-                (area.height() * 0.08).clamp(56., 88.) + 14. * (1. - progress),
-            ),
-            pos2(center + width / 2., search.top() - 30.),
+            pos2(center - width / 2., (area.height() * 0.08).clamp(56., 88.)),
+            pos2(center + width / 2., bar.top() - 120.),
         );
         let step = 124.;
         let mut result = DrawerAction::None;
@@ -316,7 +341,14 @@ impl Drawer {
         p.rect_stroke(
             search,
             23,
-            Stroke::new(1_f32, if blocked { TEXT_3 } else { ACCENT_TEXT }),
+            Stroke::new(
+                1_f32,
+                if blocked && !self.closing {
+                    TEXT_3
+                } else {
+                    ACCENT_TEXT
+                },
+            ),
             StrokeKind::Inside,
         );
         icons::draw(
@@ -329,21 +361,18 @@ impl Drawer {
         let mut field = ui.new_child(UiBuilder::new().id_salt("drawer-query").max_rect(
             Rect::from_min_max(search.min + vec2(43., 11.), search.max - vec2(42., 6.)),
         ));
+        let hint = if self.folder.is_some() {
+            "Search this folder"
+        } else {
+            "Search apps"
+        };
         if !blocked {
             let edit = field.add(
                 TextEdit::singleline(&mut self.query)
                     .font(regular(17.))
                     .text_color(TEXT)
                     .frame(false)
-                    .hint_text(plain(
-                        if self.folder.is_some() {
-                            "Search this folder"
-                        } else {
-                            "Search apps"
-                        },
-                        17.,
-                        TEXT_2,
-                    ))
+                    .hint_text(plain(hint, 17., TEXT_2))
                     .char_limit(128)
                     .desired_width(search.width() - 88.),
             );
@@ -373,20 +402,29 @@ impl Drawer {
             }
             icons::draw(&p, icons::Icon::Close, rect.center(), 16., TEXT);
             if r.clicked() && self.escape() {
-                return DrawerAction::Close;
+                result = DrawerAction::Close;
             }
         } else {
-            p.text(
+            field.painter().with_clip_rect(field.max_rect()).text(
                 search.left_center() + vec2(43., 0.),
                 Align2::LEFT_CENTER,
                 if self.query.is_empty() {
-                    "Search apps"
+                    hint
                 } else {
                     &self.query
                 },
                 regular(17.),
                 TEXT_2,
             );
+            if self.closing {
+                icons::draw(
+                    &p,
+                    icons::Icon::Close,
+                    search.right_center() - vec2(24., 0.),
+                    16.,
+                    TEXT,
+                );
+            }
         }
         let items = folders::tiles(
             &self.apps,
@@ -395,7 +433,7 @@ impl Drawer {
             self.folder.as_deref(),
             &self.query,
         );
-        if items.is_empty() {
+        if items.is_empty() && (!self.loading || reveal > 0.95) {
             let message = if self.loading {
                 "Loading apps…"
             } else if self.apps.is_empty() {
@@ -412,6 +450,7 @@ impl Drawer {
             );
         }
         let count = items.len();
+        let mut open = None;
         let height = count.div_ceil(cols) as f32 * step;
         let max_offset = (height - grid.height()).max(0.);
         if !blocked && count > 0 {
@@ -455,7 +494,7 @@ impl Drawer {
                 }
             }
             if enter {
-                return self.open_tile(&items[self.selected], ui.ctx());
+                open = Some(self.selected);
             }
             if actions {
                 if let Tile::App(i) = items[self.selected] {
@@ -473,9 +512,11 @@ impl Drawer {
             );
         }
         let mut cells = ui.new_child(UiBuilder::new().id_salt("drawer-grid").max_rect(grid));
-        cells.set_opacity(progress);
+        cells.multiply_opacity(progress);
         cells.set_clip_rect(grid);
         let painter = cells.painter().clone();
+        let scale = 1. - 0.06 * (1. - reveal.min(progress));
+        let origin = grid.center() + vec2(0., grid.height() * 0.22);
         for (i, tile) in items.iter().enumerate() {
             let pos = grid.min
                 + vec2(
@@ -486,6 +527,10 @@ impl Drawer {
             if !rect.intersects(grid) {
                 continue;
             }
+            let rect = Rect::from_center_size(
+                origin + (rect.center() - origin) * scale,
+                rect.size() * scale,
+            );
             let center = rect.center();
             let hit = rect.intersect(grid);
             let name = tile.name(&self.apps);
@@ -521,7 +566,7 @@ impl Drawer {
                     }
                 }
                 if r.clicked() {
-                    return self.open_tile(tile, ui.ctx());
+                    open = Some(i);
                 }
                 if let Some(drag) = self.drag.as_ref().filter(|app| {
                     app.target != key
@@ -562,7 +607,8 @@ impl Drawer {
                     );
                 }
             }
-            let img = Rect::from_center_size(center - vec2(0., 13.), Vec2::splat(64.));
+            let img =
+                Rect::from_center_size(center - vec2(0., 13.) * scale, Vec2::splat(64. * scale));
             let ids = match tile {
                 Tile::App(index) => std::slice::from_ref(index),
                 Tile::Folder(_, ids) => {
@@ -582,8 +628,9 @@ impl Drawer {
                     img
                 } else {
                     Rect::from_min_size(
-                        img.min + vec2(7. + (n % 2) as f32 * 27., 7. + (n / 2) as f32 * 27.),
-                        Vec2::splat(23.),
+                        img.min
+                            + vec2(7. + (n % 2) as f32 * 27., 7. + (n / 2) as f32 * 27.) * scale,
+                        Vec2::splat(23. * scale),
                     )
                 };
                 let texture = self.images.entry(app.target.clone()).or_insert_with(|| {
@@ -603,12 +650,14 @@ impl Drawer {
                     );
                 }
             }
-            let mut job =
-                text::LayoutJob::simple(name.to_owned(), semi(13.), TEXT, rect.width() - 8.);
+            let mut job = text::LayoutJob::simple(name.to_owned(), semi(13.), TEXT, stride - 20.);
             job.wrap.max_rows = 2;
             job.halign = Align::Center;
             let label = painter.layout_job(job);
-            painter.galley(pos2(center.x, center.y + 22.), label, TEXT);
+            painter.galley(pos2(center.x, center.y + 22. * scale), label, TEXT);
+        }
+        if let Some(index) = open {
+            return self.open_tile(&items[index], ui.ctx());
         }
         if !blocked
             && self.drag.is_none()

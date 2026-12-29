@@ -575,7 +575,7 @@ impl Dock {
                         if e.members.len() > 1 {
                             self.select_group(&e, m.anchor, state);
                         } else {
-                            self.drawer = None;
+                            self.close_drawer();
                             activate(&e);
                         }
                     }
@@ -612,20 +612,20 @@ impl Dock {
                     }
                     Command::Location => {
                         if let Some(dir) = std::path::Path::new(path).parent() {
-                            self.drawer = None;
+                            self.close_drawer();
                             native::launch(&dir.to_string_lossy());
                         }
                     }
                     Command::Browser(arg) => {
                         if let Some(e) = &entry {
-                            self.drawer = None;
+                            self.close_drawer();
                             if !launch(owner, &e.id, "open", Some(arg)) {
                                 failure = Some("Could not open a browser window.");
                             }
                         }
                     }
                     Command::Admin => {
-                        self.drawer = None;
+                        self.close_drawer();
                         if !launch(owner, path, "runas", None) {
                             failure = Some("The app did not start as administrator.");
                         }

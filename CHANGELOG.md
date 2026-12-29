@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1
+
+### Changed
+
+- The App Drawer now opens with a spring animation. The grid expands, the search field rises above the Dock and the desktop gradually dims and blurs. Closing the Drawer reverses the motion at a faster pace.
+- Click the grid button while the Drawer is opening or closing to reverse direction without reloading the app list.
+- Turn off **Animation effects** in Ravenotch or Windows to open and close the Drawer instantly.
+
 ## 0.8.0
 
 ### Added

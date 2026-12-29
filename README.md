@@ -25,7 +25,7 @@ The build requires Rust with the MSVC toolchain. Inno Setup 6 is required only t
 
 ## Install
 
-Download `Ravenotch-0.8.0-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
+Download `Ravenotch-0.8.1-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
 
 The installer:
 
@@ -40,7 +40,7 @@ Uninstalling removes the application and its Start Menu shortcut. It keeps `%LOC
 
 ### Portable executable
 
-Download `Ravenotch-0.8.0-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
+Download `Ravenotch-0.8.1-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
 
 The `Ravenotch.exe` produced by the build also runs on its own. Keep `LICENSE.txt`, `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
 
@@ -94,6 +94,8 @@ Right-click an app for actions such as **Open file location** or **New private w
 ### App Drawer
 
 Click the grid at the left edge of the Dock to open the full-screen App Drawer. It lists Start Menu shortcuts and Windows apps alphabetically. Ravenotch groups built-in apps into **Windows Tools**, **Windows Accessories** and **Windows Apps** when available. The search field stays above the Dock as you scroll.
+
+The app grid expands as the desktop dims and the search field slides up. When you close the Drawer, the icons fade back toward the Dock. Click the grid button again during either transition to reverse it. To skip both transitions, turn off **Animation effects** in Ravenotch or Windows.
 
 Type in **All apps** to search across folders. Inside a folder, typing filters its contents. Use the arrow keys to select an app and `Enter` to launch it. Right-click or press `Shift+F10` for actions. Press `Esc` to dismiss a menu, clear a search, leave a folder or close the Drawer.
 
@@ -246,7 +248,7 @@ To measure the current session instead, run `.\tests\measure.ps1 -AllProcesses -
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.8.0-Setup-x64.exe`. Git ignores `dist\` and `target\`.
+The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.8.1-Setup-x64.exe`. Git ignores `dist\` and `target\`.
 
 The installer definition is in `packaging\Ravenotch.iss`. It uses a stable application ID for upgrades and includes `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` beside the installed executable.
 

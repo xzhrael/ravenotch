@@ -168,6 +168,7 @@ impl Drop for Thumbs {
 #[derive(Default)]
 pub struct Dock {
     drawer: Option<Drawer>,
+    pub drawer_progress: f32,
     menu: Option<Menu>,
     menu_blur: backdrop::Backdrop,
     locked: bool,
@@ -443,6 +444,11 @@ impl Dock {
     pub fn drawer_open(&self) -> bool {
         self.drawer.is_some()
     }
+    fn close_drawer(&mut self) {
+        if let Some(drawer) = &mut self.drawer {
+            drawer.set_closing(true);
+        }
+    }
     fn clear_preview(&mut self) {
         self.hover = None;
         self.locked = false;
@@ -452,7 +458,7 @@ impl Dock {
     pub fn dismiss(&mut self) -> bool {
         let had = self.menu.is_some() || self.drawer.is_some() || self.locked;
         self.menu = None;
-        self.drawer = None;
+        self.close_drawer();
         self.dragging = None;
         self.clear_preview();
         had
@@ -647,18 +653,25 @@ impl Dock {
                 if self.menu.take().is_none() {
                     if self.hover.is_some() {
                         self.clear_preview();
-                    } else if self.drawer.as_mut().is_some_and(Drawer::escape) {
-                        self.drawer = None;
+                    } else if self
+                        .drawer
+                        .as_mut()
+                        .is_some_and(|d| !d.closing && d.escape())
+                    {
+                        self.close_drawer();
                     }
                 }
                 ctx.request_repaint();
             }
             let blocked = had_menu || escape;
-            let drawer_open = self.drawer_open();
-            if drawer_open {
-                ui.painter()
-                    .rect_filled(area, 0, Color32::from_black_alpha(188));
+            if let Some(drawer) = &mut self.drawer {
+                self.drawer_progress = drawer.sample(ctx, app.motion);
+                if drawer.closing && self.drawer_progress == 0. {
+                    self.drawer = None;
+                }
             }
+            let drawer_open = self.drawer_open();
+            let closing = self.drawer.as_ref().is_some_and(|d| d.closing);
             let gap = GAP.get(&app.state);
             let stride = SIZE.get(&app.state) + gap;
             let capacity = ((area.width().min(WIDTH) - 200.) / stride).floor().max(3.) as usize - 1;
@@ -756,17 +769,19 @@ impl Dock {
                 vec2((total + change * step).max(step) + 18., step - gap + 22.),
             );
             let amount = transparency(&app.state);
-            self.blur_rect = if drawer_open {
-                Some(area)
-            } else {
-                (amount > 0. && app.state["dockBlur"] != false).then_some(bar)
-            };
+            self.blur_rect = (amount > 0. && app.state["dockBlur"] != false).then_some(bar);
             if let Some(drawer) = &mut self.drawer {
-                match drawer.draw(ui, bar, blocked || self.locked, &mut app.state) {
+                match drawer.draw(
+                    ui,
+                    bar,
+                    self.drawer_progress,
+                    blocked || self.locked,
+                    &mut app.state,
+                ) {
                     DrawerAction::None => {}
-                    DrawerAction::Close => self.drawer = None,
+                    DrawerAction::Close => self.close_drawer(),
                     DrawerAction::Launch(target) => {
-                        self.drawer = None;
+                        self.close_drawer();
                         native::launch(&target);
                     }
                     DrawerAction::Menu(item, point) => {
@@ -844,7 +859,7 @@ impl Dock {
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
                 r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
-                if !blocked && r.drag_started() {
+                if !blocked && !closing && r.drag_started() {
                     self.clear_preview();
                     self.dragging = Some(key.to_string());
                 }
@@ -941,7 +956,9 @@ impl Dock {
                         StrokeKind::Inside,
                     );
                     for j in 0..9 {
-                        let offset = vec2((j % 3) as f32 - 1., (j / 3) as f32 - 1.) * side * 0.214;
+                        let offset = vec2((j % 3) as f32 - 1., (j / 3) as f32 - 1.)
+                            * side
+                            * (0.214 + 0.035 * self.drawer_progress);
                         p.rect_filled(
                             Rect::from_center_size(
                                 icon.center() + offset,
@@ -952,7 +969,10 @@ impl Dock {
                         );
                     }
                 }
-                if blocked || self.drawer.as_ref().is_some_and(|d| d.drag.is_some()) {
+                if blocked
+                    || (closing && slot_index != 0)
+                    || self.drawer.as_ref().is_some_and(|d| d.drag.is_some())
+                {
                     continue;
                 }
                 if self.hover.as_ref().is_some_and(|(id, _)| id == key) {
@@ -1012,7 +1032,7 @@ impl Dock {
                     r.surrender_focus();
                     hovered = None;
                     self.clear_preview();
-                    if app.state["dockBounce"] != false {
+                    if slot_index != 0 && app.state["dockBounce"] != false {
                         self.bounce = Some((key.into(), Instant::now()));
                     }
                     if let Some(e) = item {
@@ -1022,14 +1042,18 @@ impl Dock {
                             anchor = cx;
                             native::show_search(owner);
                         } else {
-                            self.drawer = None;
+                            self.close_drawer();
                             activate(e);
                         }
                     } else if more {
                         self.menu = Some(Menu::overflow(&entries[count..], point));
                         native::show_search(owner);
                     } else {
-                        self.drawer = (!drawer_open).then(|| Drawer::new(ctx.clone()));
+                        if let Some(drawer) = &mut self.drawer {
+                            drawer.set_closing(!drawer.closing);
+                        } else {
+                            self.drawer = Some(Drawer::new(ctx.clone()));
+                        }
                     }
                     ctx.request_repaint();
                 }
@@ -1223,7 +1247,7 @@ impl Dock {
                                 ctx.pixels_per_point(),
                             );
                             if widgets::fired(&response) {
-                                self.drawer = None;
+                                self.close_drawer();
                                 restore(*h);
                                 keep = false;
                             }
@@ -1266,6 +1290,9 @@ impl Dock {
             }
             if !ctx.input(|i| i.pointer.primary_down()) {
                 self.dragging = None;
+            }
+            if self.drawer.as_ref().is_some_and(|d| d.closing) {
+                ctx.request_repaint();
             }
         });
     }
