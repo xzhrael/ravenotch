@@ -477,9 +477,12 @@ impl Inbox {
         if let Some(b) = &self.current {
             if (now >= b.until && !b.composing) || ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.dismiss(ctx);
-                return;
             }
-        } else if let Some(mut message) = self.pending.pop_front() {
+        }
+        if self.current.is_none() {
+            let Some(mut message) = self.pending.pop_front() else {
+                return;
+            };
             self.policy.filter(&mut message);
             if !message.reply && message.id == (0, 0) && self.policy.details {
                 message.body = "This preview stays on this device.".into();
@@ -725,6 +728,23 @@ mod tests {
         assert!(!b.message.reply && b.message.body.is_empty());
         assert!(b.until <= Instant::now() + Duration::from_secs(5));
         assert_eq!(inbox.history[0].title, "New notification");
+    }
+
+    #[test]
+    fn usage_resumes_only_after_last_notification() {
+        let mut inbox = Inbox::default();
+        let ctx = Context::default();
+        let mut usage = usage::Usage::default();
+        usage.open = true;
+        inbox.preview();
+        inbox.preview();
+        for expected in [101., 101., 104.] {
+            inbox.update(&ctx, false, false, false);
+            assert_eq!(inbox.height().or_else(|| usage.height()), Some(expected));
+            if let Some(b) = inbox.current.as_mut() {
+                b.until = Instant::now();
+            }
+        }
     }
 
     #[test]

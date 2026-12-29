@@ -6,12 +6,14 @@ use std::{
 };
 
 const INTERVAL: Duration = Duration::from_secs(300);
-const SETUP: &str = "Install Codex CLI and sign in with ChatGPT, then click the indicator.";
+pub const WIDTH: f32 = 364.;
+const SETUP: &str = "Install Codex CLI, sign in with ChatGPT, then select Refresh.";
 const UNAVAILABLE: &str = "No allowance reported. Check your Codex sign-in and connection.";
 const SIGN_IN: &str = "Codex could not read your limits. Check your ChatGPT sign-in.";
 
 #[derive(Default)]
 pub struct Usage {
+    pub open: bool,
     login: Option<Receiver<bool>>,
     pending: Option<Receiver<Result<Report, &'static str>>>,
     checked: Option<Instant>,
@@ -21,11 +23,20 @@ pub struct Usage {
 struct Report {
     remaining: Option<u8>,
     details: String,
+    periods: Vec<Period>,
+    credits: Option<String>,
+}
+
+struct Period {
+    label: String,
+    left: u8,
+    reset: Option<String>,
 }
 
 fn parse(data: &Value) -> Option<Report> {
     let limits = &data["rateLimits"];
     let mut lines = Vec::new();
+    let mut periods = Vec::new();
     let mut first = None;
     for key in ["primary", "secondary"] {
         let window = &limits[key];
@@ -41,6 +52,7 @@ fn parse(data: &Value) -> Option<Report> {
             _ => key.to_owned(),
         };
         let mut text = format!("{period}: {left}% left");
+        let mut reset = None;
         if let Some(time) = window["resetsAt"].as_i64().filter(|t| *t > 0) {
             let seconds = if time > 100_000_000_000 {
                 time / 1000
@@ -48,23 +60,36 @@ fn parse(data: &Value) -> Option<Report> {
                 time
             };
             if let Some(t) = chrono::DateTime::from_timestamp(seconds, 0) {
-                text.push_str(&format!(
-                    " (resets {})",
-                    t.with_timezone(&Local).format("%d %b, %H:%M")
-                ));
+                let when = t.with_timezone(&Local).format("%d %b, %H:%M").to_string();
+                text.push_str(&format!(" (resets {when})"));
+                reset = Some(when);
             }
         }
         lines.push(text);
+        periods.push(Period {
+            label: match period.as_str() {
+                "5h" => "5-hour limit".into(),
+                "7d" => "Weekly limit".into(),
+                "primary" => "Primary limit".into(),
+                "secondary" => "Secondary limit".into(),
+                _ => format!("{period} limit"),
+            },
+            left,
+            reset,
+        });
     }
-    if let Some(balance) = limits["credits"]["balance"]
+    let credits = limits["credits"]["balance"]
         .as_str()
         .filter(|s| s.parse::<f64>().is_ok_and(|v| v.is_finite()))
-    {
+        .map(str::to_owned);
+    if let Some(balance) = &credits {
         lines.push(format!("Credits: {balance}"));
     }
     (!lines.is_empty()).then(|| Report {
         remaining: first,
         details: lines.join("   "),
+        periods,
+        credits,
     })
 }
 
@@ -226,6 +251,107 @@ impl Usage {
         }
     }
 
+    pub fn dismiss_on_exit(&mut self, ctx: &Context, other: bool, notification: bool) {
+        if !self.open {
+            return;
+        }
+        if other || (!notification && ctx.input(|i| i.key_pressed(Key::Escape))) {
+            self.open = false;
+        }
+    }
+    pub fn height(&self) -> Option<f32> {
+        self.open.then(|| match &self.report {
+            Some(Ok(r)) => {
+                54. + r.periods.len() as f32 * 48. + if r.credits.is_some() { 26. } else { 0. }
+            }
+            _ => 104.,
+        })
+    }
+    pub fn island(&mut self, ui: &mut Ui, t: f32) {
+        let fade = surface::island_opacity(t);
+        let bounds = ui.max_rect();
+        let inset = (bounds.width() - 440.).max(0.) * 0.5 + 24.;
+        let rect = Rect::from_min_max(
+            bounds.min + vec2(inset, 8. - 10. * (1. - fade)),
+            bounds.max - vec2(inset, 0.),
+        );
+        let mut content = ui.new_child(UiBuilder::new().id_salt("usage-details").max_rect(rect));
+        let ui = &mut content;
+        ui.set_clip_rect(rect);
+        ui.set_opacity(fade);
+        ui.spacing_mut().item_spacing.y = 2.;
+        widgets::row(ui, 30., |ui| {
+            ui.label(strong("Codex usage", 15., TEXT));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::fired(&widgets::icon_button(
+                    ui,
+                    icons::Icon::Close,
+                    "Close usage",
+                    28.,
+                )) {
+                    self.open = false;
+                    ui.ctx().request_repaint();
+                }
+                if self.checking() {
+                    widgets::icon_button(ui, icons::Icon::Clock, "Refreshing usage", 28.);
+                } else if widgets::fired(&widgets::icon_button(
+                    ui,
+                    icons::Icon::Reset,
+                    "Refresh usage",
+                    28.,
+                )) {
+                    self.checked = None;
+                    ui.ctx().request_repaint();
+                }
+            });
+        });
+        let Some(Ok(report)) = &self.report else {
+            ui.label(plain(self.details(), 13., TEXT_2));
+            return;
+        };
+        for period in &report.periods {
+            let (row, _) = ui.allocate_exact_size(vec2(rect.width(), 46.), Sense::hover());
+            let p = ui.painter();
+            let left = period.left;
+            let ink = level_color(left);
+            p.text(
+                row.min + vec2(0., 7.),
+                Align2::LEFT_TOP,
+                &period.label,
+                semi(13.),
+                TEXT,
+            );
+            if let Some(time) = &period.reset {
+                p.text(
+                    row.min + vec2(94., 7.),
+                    Align2::LEFT_TOP,
+                    format!("Resets {time}"),
+                    regular(12.),
+                    TEXT_2,
+                );
+            }
+            p.text(
+                row.right_top() + vec2(0., 7.),
+                Align2::RIGHT_TOP,
+                format!("{left}% left"),
+                semi(13.),
+                ink,
+            );
+            let bar = Rect::from_min_size(row.min + vec2(0., 31.), vec2(row.width(), 5.));
+            p.rect_filled(bar, 3, CARD_HI);
+            if left > 0 {
+                p.rect_filled(
+                    Rect::from_min_size(bar.min, vec2(bar.width() * left as f32 / 100., 5.)),
+                    3,
+                    ink,
+                );
+            }
+        }
+        if let Some(balance) = &report.credits {
+            ui.add(Label::new(plain(format!("Credits: {balance}"), 13., TEXT_2)).truncate());
+        }
+    }
+
     pub fn draw(&mut self, ui: &mut Ui, rect: Rect) {
         let response = ui
             .interact(rect, Id::new("usage"), Sense::click())
@@ -239,7 +365,7 @@ impl Usage {
             WidgetInfo::labeled(
                 WidgetType::Button,
                 true,
-                format!("Refresh ChatGPT. {}", self.details()),
+                format!("Codex usage. {}", self.details()),
             )
         });
         let p = ui.painter();
@@ -277,11 +403,7 @@ impl Usage {
         )
         .clamp(0., 1.);
         if let Some(n) = remaining {
-            let ink = match n {
-                0..=10 => Color32::from_rgb(255, 99, 91),
-                11..=25 => Color32::from_rgb(255, 184, 62),
-                _ => Color32::from_rgb(68, 229, 181),
-            };
+            let ink = level_color(n);
             arc(
                 0.,
                 1.,
@@ -337,12 +459,33 @@ impl Usage {
         if response.has_focus() {
             p.circle_stroke(center, radius + 1.8, Stroke::new(1_f32, TEXT));
         }
-        if widgets::fired(&response) && !self.checking() {
-            self.checked = None;
-            self.report = None;
+        if widgets::fired(&response) {
+            self.open = !self.open;
+            if self.open {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+            }
             ui.ctx().request_repaint();
         }
     }
+}
+
+fn level_color(n: u8) -> Color32 {
+    match n {
+        0..=10 => Color32::from_rgb(255, 99, 91),
+        11..=25 => Color32::from_rgb(255, 184, 62),
+        _ => Color32::from_rgb(68, 229, 181),
+    }
+}
+
+#[test]
+fn island_uses_only_reported_periods() {
+    let r=parse(&json!({"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300},"secondary":{"usedPercent":20,"windowDurationMins":10080,"resetsAt":1800000000}}})).unwrap();
+    assert_eq!(r.periods[0].label, "5-hour limit");
+    assert_eq!(r.periods[0].left, 0);
+    assert!(r.periods[0].reset.is_none());
+    assert_eq!(r.periods[1].label, "Weekly limit");
+    assert!(r.periods[1].reset.is_some());
+    assert!(r.credits.is_none());
 }
 
 #[test]

@@ -230,19 +230,13 @@ impl Surface {
             })
         }
     }
-    pub fn dock(
-        &mut self,
-        hwnd: HWND,
-        pixels: &[Pixel],
-        blur_rect: Option<Rect>,
-        scale: f32,
-    ) -> bool {
+    pub fn dock_pixels(&mut self) -> &mut [Pixel] {
         let (w, h) = self.size;
-        if pixels.len() != w * h {
-            return false;
-        }
-        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) };
-        dst.copy_from_slice(pixels);
+        // The DIB is top-down BGRA, the same format as the software renderer.
+        unsafe { std::slice::from_raw_parts_mut(self.bits, w * h) }
+    }
+    pub fn dock(&mut self, hwnd: HWND, blur_rect: Option<Rect>, scale: f32) -> bool {
+        let (w, h) = self.size;
         self.backdrop.dock(hwnd, blur_rect, scale, w, h);
         self.upload(hwnd, 1.)
     }
@@ -264,7 +258,7 @@ impl Surface {
         composite(
             &mut dst[..dirty * w],
             src,
-            w,
+            (w, 0),
             app.shape,
             scale,
             app.radius,
@@ -275,16 +269,18 @@ impl Surface {
             let top = ((COMPACT_HEIGHT + gap) * scale).round() as usize;
             let top = top.max(start);
             if top < rows && src.len() >= w * rows {
+                let anchor = app.usage_anchor.map(|x| (x * scale).round() as usize);
+                let shift = anchor.map_or(0, |x| x as isize - (w / 2) as isize);
                 composite(
                     &mut dst[top * w..rows * w],
                     &src[top * w..],
-                    w,
+                    (w, shift),
                     vec2(width, height) * scale,
                     scale,
                     26.,
                     true,
                 );
-                bridge(dst, w, start, top, scale, progress, height);
+                bridge(dst, (w, anchor), start, top, scale, progress, height);
             }
         }
         if let Some(pill) = app.usage_rect(w as f32 / scale, scale) {
@@ -356,7 +352,7 @@ impl Surface {
         composite(
             &mut dst[offset..],
             &src[source..],
-            w,
+            (w, 0),
             vec2(
                 w as f32 * (1. - 0.04 * inset) + 28. * scale,
                 height * scale * (1. - 0.04 * inset),
@@ -465,7 +461,7 @@ pub fn island_opacity(progress: f32) -> f32 {
 
 fn bridge(
     dst: &mut [Pixel],
-    w: usize,
+    (w, anchor): (usize, Option<usize>),
     start: usize,
     top: usize,
     scale: f32,
@@ -476,7 +472,7 @@ fn bridge(
     if neck == 0. {
         return;
     }
-    // When the gap closes, blend the upper half of the droplet into the notch.
+    let center = anchor.unwrap_or(w / 2).min(w);
     let merge = ((0.42 - progress) / 0.26).clamp(0., 1.);
     let depth = merge * height * scale * 0.5;
     let end = (top + depth.ceil() as usize).min(dst.len() / w);
@@ -487,10 +483,15 @@ fn bridge(
         let radius = ((52. * neck * neck + 24. * neck * t * t)
             .min(height * (0.62 + 0.48 * merge * flare * flare))
             * scale)
-            .min((w / 2) as f32);
+            .min(center.min(w - center) as f32);
+        let radius = if anchor.is_some() {
+            radius.min((7. + 12. * (1. - flare)) * scale)
+        } else {
+            radius
+        };
         for x in 0..radius.ceil() as usize {
             let alpha = ((radius - x as f32).clamp(0., 1.) * 255.) as u8;
-            for i in [w / 2 + x, w / 2 - 1 - x] {
+            for i in [center + x, center - 1 - x] {
                 let pixel = &mut dst[y * w + i];
                 pixel[3] = pixel[3].max(alpha);
             }
@@ -513,7 +514,7 @@ pub(super) fn shoulder(height: f32, scale: f32) -> f32 {
 fn composite(
     dst: &mut [Pixel],
     src: &[Pixel],
-    width: usize,
+    (width, shift): (usize, isize),
     shape: Vec2,
     scale: f32,
     radius: f32,
@@ -523,6 +524,8 @@ fn composite(
     let shoulder = shoulder(height, scale);
     let radius = (radius * scale).min(height - shoulder);
     let left = ((width as f32 - shape.x) * 0.5).max(if floating { -shoulder } else { 0. });
+    let limit = left.max(0.).floor() as isize;
+    let shift = shift.clamp(-limit, limit);
     let inset = |y: f32| {
         if floating {
             let radius = radius.min(height * 0.5);
@@ -548,12 +551,14 @@ fn composite(
         let b = inset(bottom);
         let start = (a.min(b).floor() as usize).min(width / 2);
         let stop = (a.max(b).ceil() as usize).min(width / 2);
-        row[..start].fill([0; 4]);
-        row[width - start..].fill([0; 4]);
-        row[stop..width - stop].copy_from_slice(&input[stop..width - stop]);
+        let offset = |x: usize| x.saturating_add_signed(shift);
+        row[..offset(start)].fill([0; 4]);
+        row[offset(width - start)..].fill([0; 4]);
+        let inner = offset(stop)..offset(width - stop);
+        row[inner.clone()].copy_from_slice(&input[inner.clone()]);
         let depth = bottom - top;
         if depth < 1. {
-            for pixel in &mut row[stop..width - stop] {
+            for pixel in &mut row[inner] {
                 premultiply(pixel, depth);
             }
         }
@@ -568,7 +573,7 @@ fn composite(
                 .sum::<f32>()
                 * depth
                 / 16.;
-            for col in [x, width - 1 - x] {
+            for col in [offset(x), offset(width - 1 - x)] {
                 row[col] = input[col];
                 premultiply(&mut row[col], coverage);
             }
@@ -583,12 +588,34 @@ fn premultiply(pixel: &mut Pixel, coverage: f32) {
 #[test]
 fn separation_clears_gap() {
     let mut pixels = vec![[0; 4]; 200 * 10];
-    bridge(&mut pixels, 200, 0, 8, 1., 0.4, 40.);
+    bridge(&mut pixels, (200, None), 0, 8, 1., 0.4, 40.);
     assert_eq!(pixels[4 * 200 + 100][3], 255);
     assert_eq!(pixels[4 * 200][3], 0);
     pixels.fill([0; 4]);
-    bridge(&mut pixels, 200, 0, 8, 1., 1., 100.);
+    bridge(&mut pixels, (200, None), 0, 8, 1., 1., 100.);
     assert!(pixels.iter().all(|p| p[3] == 0));
+}
+
+#[test]
+fn quota_drop_follows_usage_pill_on_either_side() {
+    for center in [45, 155] {
+        let mut pixels = vec![[0; 4]; 200 * 48];
+        let src = vec![[0, 0, 0, 255]; 200 * 48];
+        composite(
+            &mut pixels[1600..],
+            &src,
+            (200, center as isize - 100),
+            vec2(60., 40.),
+            1.,
+            26.,
+            true,
+        );
+        bridge(&mut pixels, (200, Some(center)), 0, 8, 1., 0.4, 40.);
+        for y in [4, 28] {
+            assert_eq!(pixels[y * 200 + center][3], 255);
+            assert_eq!(pixels[y * 200 + 100][3], 0);
+        }
+    }
 }
 
 #[test]
@@ -626,7 +653,7 @@ fn smooth_edges() {
                 composite(
                     &mut dst,
                     &src,
-                    width,
+                    (width, 0),
                     shape,
                     scale,
                     if h == 34. { 20. } else { 32. },

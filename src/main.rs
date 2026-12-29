@@ -144,6 +144,7 @@ struct App {
     usage: usage::Usage,
     bubble: spring::Panel,
     island: [f32; 4],
+    usage_anchor: Option<f32>,
     notifications: notifications::Inbox,
     h: native::Handle,
     tx: Sender<Event>,
@@ -250,6 +251,7 @@ impl App {
             usage: Default::default(),
             bubble: Default::default(),
             island: [0.; 4],
+            usage_anchor: None,
             notifications: Default::default(),
             h,
             state: state.clone(),
@@ -346,6 +348,7 @@ impl App {
         }
     }
     fn set_open(&mut self, ctx: &Context, on: bool) {
+        self.usage.open = false;
         if self.open && !on && self.state["memorySaver"] != false {
             icons::release_weather(ctx);
         }
@@ -641,6 +644,15 @@ impl App {
             self.set_open(ctx, false);
         }
         self.wallpaper.update(ctx, fullscreen);
+        self.usage.dismiss_on_exit(
+            ctx,
+            fullscreen
+                || self.open
+                || self.wallpaper.active
+                || self.power.active()
+                || self.search_requested,
+            self.notifications.height().is_some(),
+        );
         if self.power.active()
             && (fullscreen || ctx.input(|i| !i.focused || i.key_pressed(Key::Escape)))
         {
@@ -715,7 +727,7 @@ impl App {
         } else if self.wallpaper.open {
             Some(wallpaper::HEIGHT)
         } else {
-            self.notifications.height()
+            self.notifications.height().or_else(|| self.usage.height())
         };
         self.compact_width = (compact.min(size.x) * scale).round() as i32;
         let (reveal, transitioning) =
@@ -748,12 +760,19 @@ impl App {
             self.persist();
             return;
         }
+        let show_usage = banner.is_some()
+            && self.usage.open
+            && self.notifications.height().is_none()
+            && !self.wallpaper.active
+            && !self.power.active();
         let (mut island, separating) = self.bubble.sample(
             Instant::now(),
             if let Some(height) = banner {
                 [
                     if self.wallpaper.open {
                         size.x
+                    } else if show_usage {
+                        usage::WIDTH.min(size.x)
                     } else {
                         440_f32.min(size.x)
                     },
@@ -826,6 +845,11 @@ impl App {
                 height * scale
             },
         );
+        if show_usage {
+            self.usage_anchor = self.usage_rect(size.x, scale).map(|pill| pill.center().x);
+        } else if banner.is_some() || progress <= 0. || self.open {
+            self.usage_anchor = None;
+        }
         CentralPanel::default()
             .frame(Frame::NONE.fill(Color32::BLACK))
             .show(ctx, |ui| {
@@ -834,10 +858,15 @@ impl App {
                 }
                 if (banner.is_some() || self.wallpaper.active) && island[3] > 0.28 {
                     let top = COMPACT_HEIGHT + island[2];
-                    let mut preview = ui.new_child(
-                        UiBuilder::new()
-                            .max_rect(Rect::from_min_size(pos2(0., top), vec2(size.x, island[1]))),
-                    );
+                    let mut bounds = Rect::from_min_size(pos2(0., top), vec2(size.x, island[1]));
+                    if let Some(x) = self.usage_anchor {
+                        let w = usage::WIDTH.min(size.x);
+                        bounds = Rect::from_min_size(
+                            pos2((x - w / 2.).clamp(0., size.x - w), top),
+                            vec2(w, island[1]),
+                        );
+                    }
+                    let mut preview = ui.new_child(UiBuilder::new().max_rect(bounds));
                     if self.power.active() {
                         self.power.show(&mut preview, progress);
                     } else if self.wallpaper.active {
@@ -845,6 +874,8 @@ impl App {
                             self.wallpaper_settings = true;
                             self.open_settings(ctx);
                         }
+                    } else if self.notifications.height().is_none() && self.usage.open {
+                        self.usage.island(&mut preview, progress);
                     } else {
                         self.notifications
                             .show(&mut preview, size.x, island[1], island[3]);

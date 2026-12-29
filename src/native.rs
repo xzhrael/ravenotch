@@ -539,6 +539,15 @@ pub fn hovering(r: RECT, width: i32, bottom: i32, edge: i32) -> bool {
     let mut p = POINT::default();
     (unsafe { GetCursorPos(&mut p) != 0 }) && inside_hover(r, p, width, bottom, edge)
 }
+pub fn clicked_outside(h: HWND) -> bool {
+    unsafe {
+        if GetAsyncKeyState(VK_LBUTTON as i32) >= 0 && GetAsyncKeyState(VK_RBUTTON as i32) >= 0 {
+            return false;
+        }
+        let mut pt = POINT::default();
+        GetCursorPos(&mut pt) != 0 && WindowFromPoint(pt) != h
+    }
+}
 pub fn selecting_files() -> bool {
     unsafe {
         if GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0 {
@@ -587,7 +596,10 @@ pub fn fullscreen(h: HWND, r: RECT) -> bool {
         let scan = &mut *(data as *mut Scan);
         let r = scan.monitor;
         let mut b = RECT::default();
+        let mut pid = 0;
+        GetWindowThreadProcessId(fg, &mut pid);
         if fg == scan.panel
+            || pid == std::process::id()
             || IsWindowVisible(fg) == 0
             || IsIconic(fg) != 0
             || GetWindowRect(fg, &mut b) == 0

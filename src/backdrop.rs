@@ -87,19 +87,26 @@ impl Backdrop {
         };
         let top = (rect.top() * scale).round() as usize;
         let bottom = ((rect.bottom() * scale).round() as usize).min(height);
-        let radius = 20. * scale;
+        let radius = if rect.width() * scale >= width as f32 - 1. {
+            0.
+        } else {
+            20. * scale
+        };
         let mut region: Vec<[i32; 4]> = Vec::new();
         for y in top..bottom {
             let cy = y as f32 + 0.5;
             let d = (radius - (cy - rect.top() * scale).min(rect.bottom() * scale - cy))
                 .clamp(0., radius);
-            let x = (rect.left() * scale + radius - (radius * radius - d * d).sqrt())
-                .round()
-                .max(0.) as i32;
+            let inset = radius - (radius * radius - d * d).sqrt();
+            let x = (rect.left() * scale + inset).round().max(0.) as i32;
+            let right = (rect.right() * scale - inset).round().min(width as f32) as i32;
+            if right <= x {
+                continue;
+            }
             if let Some(last) = region.last_mut().filter(|r| r[0] == x) {
                 last[3] += 1;
             } else {
-                region.push([x, (y - top) as i32, width as i32 - 2 * x, 1]);
+                region.push([x, (y - top) as i32, right - x, 1]);
             }
         }
         self.show(window, width, bottom.saturating_sub(top), top, 1., region);

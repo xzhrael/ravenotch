@@ -70,7 +70,6 @@ impl AuxWindow {
         let attrs = if dock.is_some() {
             Window::default_attributes()
                 .with_title("Ravenotch Dock")
-                .with_owner_window(app.h as isize)
                 .with_no_redirection_bitmap(true)
                 .with_inner_size(LogicalSize::new(dock::WIDTH, dock::HEIGHT))
                 .with_decorations(false)
@@ -106,6 +105,9 @@ impl AuxWindow {
             }
         }
         theme::install(&ctx, app.motion);
+        if dock.is_some() {
+            ctx.style_mut(|s| s.visuals.text_cursor.blink = false);
+        }
         let mut state = egui_winit::State::new(
             ctx.clone(),
             ViewportId::ROOT,
@@ -145,13 +147,6 @@ impl AuxWindow {
     }
     fn draw(&mut self, v: &mut View) -> bool {
         self.deadline = None;
-        let size = self.window.inner_size();
-        let (w, h) = (size.width as usize, size.height as usize);
-        if w == 0 || h == 0 {
-            return self.search.is_none();
-        }
-        self.last = Instant::now();
-        let raw = self.state.take_egui_input(&self.window);
         let Ok(RawWindowHandle::Win32(handle)) = self.window.window_handle().map(|h| h.as_raw())
         else {
             return false;
@@ -162,6 +157,13 @@ impl AuxWindow {
             self.ctx
                 .style_mut(|s| s.animation_time = if v.app.motion { 0.2 } else { 0. });
         }
+        let size = self.window.inner_size();
+        let (w, h) = (size.width as usize, size.height as usize);
+        if w == 0 || h == 0 {
+            return self.search.is_none();
+        }
+        self.last = Instant::now();
+        let raw = self.state.take_egui_input(&self.window);
         if let Some(search) = self.search.as_mut().filter(|s| s.closing) {
             let (progress, moving) = search.visibility.sample(self.last, true, v.app.motion);
             if !moving || self.pixels.len() != w * h {
@@ -183,7 +185,19 @@ impl AuxWindow {
         let mut close = false;
         let output = self.ctx.run(raw, |ctx| {
             if let Some(dock) = &mut self.dock {
+                let was_open = dock.drawer_open();
                 dock.draw(ctx, hwnd, &mut v.app);
+                if was_open != dock.drawer_open() {
+                    if !was_open {
+                        v.app.set_open(&v.ctx, false);
+                        native::show_search(hwnd);
+                    } else {
+                        v.trimmed = false;
+                        v.idle_since = Some(Instant::now());
+                    }
+                    v.window.request_redraw();
+                    self.window.request_redraw();
+                }
                 return;
             }
             if let Some(search) = &mut self.search {
@@ -201,11 +215,21 @@ impl AuxWindow {
         self.state
             .handle_platform_output(&self.window, output.platform_output);
         let prim = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        self.pixels.resize(w * h, [0; 4]);
-        if self.dock.is_some() {
-            self.pixels.fill([0; 4]);
-        }
-        let mut buf = BufferMutRef::new(&mut self.pixels, w, h);
+        let pixels = if self.dock.is_some() {
+            if self.surface.as_ref().map(|s| s.size) != Some((w, h)) {
+                self.surface = surface::Surface::new(w, h);
+            }
+            let Some(surface) = self.surface.as_mut() else {
+                return false;
+            };
+            let pixels = surface.dock_pixels();
+            pixels.fill([0; 4]);
+            pixels
+        } else {
+            self.pixels.resize(w * h, [0; 4]);
+            &mut self.pixels[..]
+        };
+        let mut buf = BufferMutRef::new(pixels, w, h);
         self.renderer.render(
             &mut buf,
             &prim,
@@ -213,12 +237,11 @@ impl AuxWindow {
             output.pixels_per_point,
         );
         if let Some(dock) = &self.dock {
-            if self.surface.as_ref().map(|s| s.size) != Some((w, h)) {
-                self.surface = surface::Surface::new(w, h);
-            }
-            if !self.surface.as_mut().is_some_and(|s| {
-                s.dock(hwnd, &self.pixels, dock.blur_rect, output.pixels_per_point)
-            }) {
+            if !self
+                .surface
+                .as_mut()
+                .is_some_and(|s| s.dock(hwnd, dock.blur_rect, output.pixels_per_point))
+            {
                 return false;
             }
         } else if let Some(search) = &mut self.search {
@@ -286,7 +309,8 @@ impl View {
             return;
         }
         let old = (self.app.open, self.app.page);
-        let old_preview = self.app.notifications.height();
+        let old_usage = self.app.usage.height();
+        let old_preview = self.app.notifications.height().or(old_usage);
         let old_opacity = self.app.opacity;
         let raw = self.state.take_egui_input(&self.window);
         let output = self.ctx.run(raw, |ctx| self.app.update(ctx));
@@ -319,19 +343,22 @@ impl View {
         }
         let progress = self.app.island[3];
         if progress <= 0.28
+            || self.app.usage.open
             || self.app.wallpaper.active
             || self.app.notifications.height().is_some()
             || self.app.fullscreen
-            || self.app.state["showDetails"] == false
-            || self.app.state["showBanners"] == false
-            || self.app.state["notifications"] != true
+            || (old_usage.is_none()
+                && (self.app.state["showDetails"] == false
+                    || self.app.state["showBanners"] == false
+                    || self.app.state["notifications"] != true))
         {
             self.closing_preview = None;
         } else if let Some(height) =
             old_preview.filter(|_| self.surface.as_ref().is_some_and(|s| s.size == (w, h)))
         {
             let start = (((COMPACT_HEIGHT + 8.) * output.pixels_per_point).round() as usize).min(h);
-            let end = (start + (height.min(75.) * output.pixels_per_point) as usize)
+            let end = (start
+                + (height.min(old_usage.unwrap_or(75.)) * output.pixels_per_point) as usize)
                 .min(self.pixels.len() / w);
             if start < end {
                 self.closing_preview = Some((w, self.pixels[start * w..end * w].to_vec()));
@@ -556,11 +583,25 @@ impl ApplicationHandler<Wake> for Desktop {
             let response = s.state.on_window_event(&s.window, &e);
             match e {
                 WindowEvent::CloseRequested => {
-                    if s.dock.is_some() {
+                    if let Some(dock) = &mut s.dock {
+                        if dock.dismiss() {
+                            s.window.request_redraw();
+                            return;
+                        }
                         v.app.state["dock"] = json!(false);
                         v.app.persist();
                     }
                     *aux = None
+                }
+                WindowEvent::Focused(false) if s.dock.is_some() => {
+                    if let Some(dock) = &mut s.dock {
+                        if dock.drawer_open() {
+                            v.trimmed = false;
+                            v.idle_since = Some(Instant::now());
+                        }
+                        dock.dismiss();
+                        s.window.request_redraw();
+                    }
                 }
                 WindowEvent::Focused(false) if s.search.is_some() => {
                     if let Some(search) = &mut s.search {
@@ -595,6 +636,13 @@ impl ApplicationHandler<Wake> for Desktop {
             return;
         }
         let response = v.state.on_window_event(&v.window, &e);
+        if matches!(e, WindowEvent::Focused(false))
+            && v.app.usage.open
+            && native::clicked_outside(v.app.h)
+        {
+            v.app.usage.open = false;
+            v.window.request_redraw();
+        }
         match e {
             WindowEvent::HoveredFile(_)
             | WindowEvent::HoveredFileCancelled
@@ -678,6 +726,21 @@ impl ApplicationHandler<Wake> for Desktop {
             self.visibility_at = now + Duration::from_millis(250);
             if let Some(v) = &mut self.view {
                 let app = &mut v.app;
+                if self
+                    .dock
+                    .as_ref()
+                    .and_then(|s| s.dock.as_ref())
+                    .is_some_and(dock::Dock::drawer_open)
+                {
+                    app.last_hover = now;
+                }
+                if app.usage.open {
+                    if native::clicked_outside(app.h) {
+                        app.usage.open = false;
+                        v.window.request_redraw();
+                    }
+                    self.visibility_at = now + Duration::from_millis(45);
+                }
                 let old = app.fullscreen;
                 if now >= self.fullscreen_at {
                     let rect = App::monitor(&app.monitors, &app.state)

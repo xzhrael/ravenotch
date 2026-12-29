@@ -1,4 +1,9 @@
 use super::*;
+mod drawer;
+mod folders;
+mod menu;
+use drawer::{Drawer, DrawerAction};
+use menu::Menu;
 use std::collections::HashMap;
 use windows_sys::Win32::{
     Foundation::*,
@@ -8,7 +13,7 @@ use windows_sys::Win32::{
 };
 
 pub const WIDTH: f32 = 1120.;
-pub const HEIGHT: f32 = 368.;
+pub const HEIGHT: f32 = 456.;
 
 struct OptionRow(&'static str, &'static str, i32, i32, i32, &'static str);
 const SIZE: OptionRow = OptionRow("dockSize", "Icon size", 24, 72, 44, "pt");
@@ -162,6 +167,15 @@ impl Drop for Thumbs {
 
 #[derive(Default)]
 pub struct Dock {
+    drawer: Option<Drawer>,
+    menu: Option<Menu>,
+    menu_blur: backdrop::Backdrop,
+    locked: bool,
+    preview_start: usize,
+    feedback: Option<(&'static str, Instant)>,
+    bin_checked: Option<Instant>,
+    bin_full: bool,
+    bin_result: Option<Receiver<Option<bool>>>,
     pub blur_rect: Option<Rect>,
     pub sleeping: Option<RevealEdge>,
     bounds: (i32, i32, i32, i32),
@@ -216,6 +230,7 @@ impl RevealEdge {
     }
 }
 
+#[derive(Clone)]
 struct Entry {
     members: Vec<(usize, String)>,
     id: String,
@@ -223,6 +238,12 @@ struct Entry {
     handle: usize,
     path: Option<String>,
     pinned: bool,
+}
+impl Entry {
+    fn owns(&self, h: usize) -> bool {
+        self.members.iter().any(|(id, _)| *id == h)
+            && path_for(h).is_some_and(|p| p.eq_ignore_ascii_case(&self.id))
+    }
 }
 
 fn path_for(handle: usize) -> Option<String> {
@@ -255,11 +276,20 @@ fn path_for(handle: usize) -> Option<String> {
     }
 }
 
-fn bin_icon() -> Option<ColorImage> {
+fn bin_icon(full: bool) -> Option<ColorImage> {
     unsafe {
         let mut info = SHSTOCKICONINFO::default();
         info.cbSize = std::mem::size_of_val(&info) as u32;
-        if SHGetStockIconInfo(SIID_RECYCLER, SHGSI_ICON, &mut info) != 0 {
+        if SHGetStockIconInfo(
+            if full {
+                SIID_RECYCLERFULL
+            } else {
+                SIID_RECYCLER
+            },
+            SHGSI_ICON,
+            &mut info,
+        ) != 0
+        {
             return None;
         }
         let img = surface::Surface::icon(info.hIcon);
@@ -267,22 +297,49 @@ fn bin_icon() -> Option<ColorImage> {
         img
     }
 }
-fn file_icon(path: &str) -> Option<ColorImage> {
+fn extract_icon(path: &str, index: i32, side: u32) -> Option<ColorImage> {
     unsafe {
         let mut large = std::ptr::null_mut();
         SHDefExtractIconW(
             native::wide(path).as_ptr(),
-            0,
+            index,
             0,
             &mut large,
             std::ptr::null_mut(),
-            96,
+            side,
         );
         if !large.is_null() {
-            let image = surface::Surface::sized_icon(large, 96);
+            let image = surface::Surface::sized_icon(large, side as usize);
             DestroyIcon(large);
             return image;
         }
+        None
+    }
+}
+fn file_icon(path: &str, side: u32) -> Option<ColorImage> {
+    if path.starts_with("shell:") {
+        return drawer::shell_image(path);
+    }
+    if path.to_ascii_lowercase().ends_with(".lnk") {
+        let link = shortcut(path)?;
+        let mut icon = [0; 2048];
+        let mut index = 0;
+        if unsafe { link.GetIconLocation(&mut icon, &mut index) }.is_ok() && icon[0] != 0 {
+            let source = String::from_utf16_lossy(&icon[..icon.iter().position(|&v| v == 0)?]);
+            if let Some(img) = extract_icon(&source, index, side) {
+                return Some(img);
+            }
+        }
+        let target = shortcut_path(path)?;
+        if target.to_ascii_lowercase().ends_with(".lnk") {
+            return None;
+        }
+        return file_icon(&target, side);
+    }
+    if let Some(img) = extract_icon(path, 0, side) {
+        return Some(img);
+    }
+    unsafe {
         let mut info = SHFILEINFOW::default();
         SHGetFileInfoW(
             native::wide(path).as_ptr(),
@@ -302,7 +359,7 @@ fn file_icon(path: &str) -> Option<ColorImage> {
 
 pub(super) fn pinnable(s: &str) -> bool {
     if let Some(id) = s.strip_prefix("shell:AppsFolder\\") {
-        return id.contains('!') && !id.contains(['\\', '/']);
+        return !id.is_empty() && !id.contains(['\\', '/', ':', '\0']) && id != "." && id != "..";
     }
     let path = std::path::Path::new(s);
     path.is_absolute()
@@ -312,7 +369,7 @@ pub(super) fn pinnable(s: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("lnk"))
 }
 
-fn shortcut_exe(target: &str) -> Option<String> {
+fn shortcut(target: &str) -> Option<windows::Win32::UI::Shell::IShellLinkW> {
     use windows::{
         core::{Interface, PCWSTR},
         Win32::{System::Com::*, UI::Shell::*},
@@ -322,16 +379,24 @@ fn shortcut_exe(target: &str) -> Option<String> {
         let file: IPersistFile = link.cast().ok()?;
         file.Load(PCWSTR(native::wide(target).as_ptr()), STGM_READ)
             .ok()?;
+        Some(link)
+    }
+}
+pub(super) fn shortcut_path(target: &str) -> Option<String> {
+    let link = shortcut(target)?;
+    unsafe {
         let mut buf = [0; 1024];
         link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
         let exe = String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0)?]);
-        (pinnable(&exe) && exe.to_ascii_lowercase().ends_with(".exe")).then_some(exe)
+        (!exe.is_empty()).then_some(exe)
     }
 }
 
 pub(super) fn pin_id(target: &str) -> String {
     if target.to_ascii_lowercase().ends_with(".lnk") {
-        if let Some(exe) = shortcut_exe(target) {
+        if let Some(exe) = shortcut_path(target)
+            .filter(|s| pinnable(s) && s.to_ascii_lowercase().ends_with(".exe"))
+        {
             return exe;
         }
     }
@@ -375,17 +440,98 @@ fn wave(distance: f32) -> f32 {
 }
 
 impl Dock {
+    pub fn drawer_open(&self) -> bool {
+        self.drawer.is_some()
+    }
+    fn clear_preview(&mut self) {
+        self.hover = None;
+        self.locked = false;
+        self.preview_start = 0;
+        self.thumbs.clear();
+    }
+    pub fn dismiss(&mut self) -> bool {
+        let had = self.menu.is_some() || self.drawer.is_some() || self.locked;
+        self.menu = None;
+        self.drawer = None;
+        self.dragging = None;
+        self.clear_preview();
+        had
+    }
+    fn select_group(&mut self, e: &Entry, anchor: Pos2, state: &Value) {
+        self.clear_preview();
+        if state["dockPreview"] == false {
+            self.menu = Some(Menu::windows(e, anchor));
+        } else {
+            self.locked = true;
+            self.hover = Some((e.id.clone(), Instant::now()));
+        }
+    }
+    fn update_bin(&mut self, ctx: &Context) {
+        if let Some(rx) = &self.bin_result {
+            match rx.try_recv() {
+                Ok(Some(full)) if self.bin_full != full => {
+                    self.bin_full = full;
+                    self.icons.remove("bin");
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                _ => {}
+            }
+            self.bin_result = None;
+        }
+        if self
+            .bin_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.bin_checked = Some(Instant::now());
+        let (tx, rx) = channel();
+        self.bin_result = Some(rx);
+        let ctx = ctx.clone();
+        let previous = self.bin_full;
+        std::thread::spawn(move || {
+            let mut info = SHQUERYRBINFO {
+                cbSize: size_of::<SHQUERYRBINFO>() as u32,
+                ..Default::default()
+            };
+            let result = unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) };
+            let full = (result >= 0).then_some(info.i64NumItems > 0);
+            if tx.send(full).is_ok() && full.is_some_and(|v| v != previous) {
+                ctx.request_repaint();
+            }
+        });
+    }
     pub fn position(&mut self, owner: HWND, app: &App, scale: f32) {
         let display = app.display();
         let mut r = work_area(&display);
         self.screen_bottom = display.rect.bottom;
-        let w = (r.right - r.left).min((WIDTH * scale).round() as i32);
-        let h = (HEIGHT * scale).round() as i32;
+        let (w, h) = if self.drawer_open() {
+            r = display.rect;
+            (r.right - r.left, (r.bottom - r.top).max(1))
+        } else {
+            (
+                (r.right - r.left).min((WIDTH * scale).round() as i32),
+                ((HEIGHT * scale).round() as i32).min(r.bottom - r.top),
+            )
+        };
         r.top = r.bottom - h;
         let bounds = ((r.left + r.right - w) / 2, r.top, w, h);
         if self.bounds != bounds {
             self.bounds = bounds;
             native::place(owner, r, w, h);
+            if self.drawer_open() {
+                unsafe {
+                    SetWindowPos(
+                        app.h,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+            }
         }
     }
 
@@ -408,7 +554,11 @@ impl Dock {
             self.windows = list;
             self.refreshed = Some(Instant::now());
         }
-        ctx.request_repaint_after(Duration::from_secs(1));
+        ctx.request_repaint_after(Duration::from_secs(if self.drawer_open() && !self.locked {
+            3
+        } else {
+            1
+        }));
         let mut entries: Vec<_> = pinned
             .iter()
             .map(|path| {
@@ -461,7 +611,8 @@ impl Dock {
     }
 
     pub fn draw(&mut self, ctx: &Context, owner: HWND, app: &mut App) {
-        let mut pinned = pins(&app.state);
+        self.update_bin(ctx);
+        let pinned = pins(&app.state);
         let mut entries = self.entries(ctx, &pinned);
         for entry in entries.iter_mut().filter(|e| e.pinned) {
             let meta = &app.state["dockLaunch"][&entry.id];
@@ -490,12 +641,30 @@ impl Dock {
         });
         CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
             let area = ui.max_rect();
+            let had_menu = self.menu.is_some();
+            let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+            if escape {
+                if self.menu.take().is_none() {
+                    if self.hover.is_some() {
+                        self.clear_preview();
+                    } else if self.drawer.as_mut().is_some_and(Drawer::escape) {
+                        self.drawer = None;
+                    }
+                }
+                ctx.request_repaint();
+            }
+            let blocked = had_menu || escape;
+            let drawer_open = self.drawer_open();
+            if drawer_open {
+                ui.painter()
+                    .rect_filled(area, 0, Color32::from_black_alpha(188));
+            }
             let gap = GAP.get(&app.state);
             let stride = SIZE.get(&app.state) + gap;
-            let capacity = ((area.width() - 200.) / stride).floor().max(3.) as usize;
+            let capacity = ((area.width().min(WIDTH) - 200.) / stride).floor().max(3.) as usize - 1;
             let count = entries.len().min(capacity);
             let overflow = count < entries.len();
-            let n = count + usize::from(overflow);
+            let n = count + usize::from(overflow) + 1;
             let step = stride.min((area.width() - 50.) / (n as f32 + 1.9));
             let elapsed = self
                 .appeared
@@ -531,6 +700,10 @@ impl Dock {
             let last = self.last_inside.get_or_insert(now);
             let delay = Duration::from_millis(DELAY.get(&app.state) as u64);
             if !auto
+                || drawer_open
+                || had_menu
+                || self.locked
+                || self.feedback.is_some()
                 || self.dragging.is_some()
                 || self.hover.is_some()
                 || (near && (edge || (dy < stride + 36. && !self.concealed)))
@@ -538,7 +711,7 @@ impl Dock {
             {
                 *last = now;
             }
-            if auto {
+            if auto && !drawer_open && !had_menu && !self.locked {
                 ctx.request_repaint_after(Duration::from_millis(65));
             }
             let hide = auto && *last != now && last.elapsed() > delay;
@@ -556,7 +729,11 @@ impl Dock {
             let base = area.bottom() - 21. + (stride + 40.) * (1. - enter + hidden);
             let center = area.center().x;
             let mouse = ctx.input(|i| i.pointer.hover_pos());
-            let magnify = app.motion && app.state["dockZoom"] != false;
+            let magnify = app.motion
+                && app.state["dockZoom"] != false
+                && !blocked
+                && !self.locked
+                && !drawer_open;
             let mut widths = Vec::with_capacity(n);
             for i in 0..n {
                 let origin = center + (i as f32 + 0.5 - n as f32 * 0.5) * step;
@@ -579,7 +756,41 @@ impl Dock {
                 vec2((total + change * step).max(step) + 18., step - gap + 22.),
             );
             let amount = transparency(&app.state);
-            self.blur_rect = (amount > 0. && app.state["dockBlur"] != false).then_some(bar);
+            self.blur_rect = if drawer_open {
+                Some(area)
+            } else {
+                (amount > 0. && app.state["dockBlur"] != false).then_some(bar)
+            };
+            if let Some(drawer) = &mut self.drawer {
+                match drawer.draw(ui, bar, blocked || self.locked, &mut app.state) {
+                    DrawerAction::None => {}
+                    DrawerAction::Close => self.drawer = None,
+                    DrawerAction::Launch(target) => {
+                        self.drawer = None;
+                        native::launch(&target);
+                    }
+                    DrawerAction::Menu(item, point) => {
+                        let id = pin_id(&item.target);
+                        let entry = Entry {
+                            pinned: pinned.iter().any(|p| p.eq_ignore_ascii_case(&id)),
+                            id,
+                            title: item.name.clone(),
+                            path: Some(item.target.clone()),
+                            members: vec![],
+                            handle: 0,
+                        };
+                        let grouped = drawer.grouped(&item, &app.state);
+                        self.clear_preview();
+                        let mut menu =
+                            Menu::for_entry(&entry, point, Some(item), &app.state, false);
+                        if grouped {
+                            menu.allow_remove();
+                        }
+                        self.menu = Some(menu);
+                        ctx.request_repaint();
+                    }
+                }
+            }
             p.rect_filled(
                 bar,
                 20,
@@ -598,17 +809,23 @@ impl Dock {
             );
             let mut hovered = None;
             let mut anchor = center;
-            for (i, width) in widths.into_iter().enumerate() {
-                let item = entries.get(i).filter(|_| i < count);
-                let more = i == count && overflow;
+            let mut slots = Vec::new();
+            let mut clicked_group = false;
+            for (slot_index, width) in widths.into_iter().enumerate() {
+                let i = slot_index.saturating_sub(1);
+                let item = entries.get(i).filter(|_| slot_index != 0 && i < count);
+                let more = slot_index > 0 && i == count && overflow;
                 let (key, title) = match item {
                     Some(e) => (e.id.as_str(), e.title.as_str()),
                     None if more => ("more", "More windows"),
-                    None => unreachable!(),
+                    None => ("drawer", "App Drawer"),
                 };
-                let slot = i as f32 - (n as f32 - 1.) * 0.5;
+                let slot = slot_index as f32 - (n as f32 - 1.) * 0.5;
                 let shift = (spring::track(ctx, Id::new(("dock-slot", key)), slot) - slot) * step;
                 let cx = x + width * 0.5 + shift;
+                if item.is_some() {
+                    slots.push(cx);
+                }
                 let side = width - gap;
                 let hit = Rect::from_min_max(
                     pos2(x, (base - side - 4.).min(bar.top())),
@@ -627,7 +844,8 @@ impl Dock {
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
                 r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
-                if r.drag_started() {
+                if !blocked && r.drag_started() {
+                    self.clear_preview();
                     self.dragging = Some(key.to_string());
                 }
                 if item.is_some()
@@ -679,9 +897,9 @@ impl Dock {
                 if let Some(e) = item {
                     let tex = self.icons.entry(e.id.clone()).or_insert_with(|| {
                         let image = (if key == "bin" {
-                            bin_icon()
+                            bin_icon(self.bin_full)
                         } else {
-                            e.path.as_deref().and_then(file_icon)
+                            e.path.as_deref().and_then(|path| file_icon(path, 128))
                         })
                         .or_else(|| {
                             if e.handle != 0 {
@@ -707,14 +925,42 @@ impl Dock {
                     if e.handle != 0 && app.state["dockDots"] != false {
                         p.circle_filled(pos2(cx, base + 6.), 2., TEXT);
                     }
-                } else {
+                } else if more {
                     p.rect_filled(icon, (side * 0.24) as u8, TRACK);
                     icons::draw(&p, icons::Icon::ChevronUp, icon.center(), side * 0.62, TEXT);
+                } else {
+                    p.rect_filled(
+                        icon,
+                        (side * 0.26) as u8,
+                        if drawer_open { BLUE_FILL } else { CARD },
+                    );
+                    p.rect_stroke(
+                        icon,
+                        (side * 0.26) as u8,
+                        Stroke::new(1_f32, Color32::from_white_alpha(65)),
+                        StrokeKind::Inside,
+                    );
+                    for j in 0..9 {
+                        let offset = vec2((j % 3) as f32 - 1., (j / 3) as f32 - 1.) * side * 0.214;
+                        p.rect_filled(
+                            Rect::from_center_size(
+                                icon.center() + offset,
+                                Vec2::splat(side * 0.147),
+                            ),
+                            (side * 0.046).round() as u8,
+                            TEXT,
+                        );
+                    }
+                }
+                if blocked || self.drawer.as_ref().is_some_and(|d| d.drag.is_some()) {
+                    continue;
                 }
                 if self.hover.as_ref().is_some_and(|(id, _)| id == key) {
                     anchor = cx;
                 }
                 if r.hovered()
+                    && !self.locked
+                    && !drawer_open
                     && self.dragging.is_none()
                     && app.state["dockPreview"] != false
                     && item.is_some_and(|e| e.handle != 0)
@@ -723,6 +969,8 @@ impl Dock {
                     anchor = cx;
                 }
                 if (r.hovered() || r.has_focus())
+                    && !drawer_open
+                    && !self.locked
                     && self.dragging.is_none()
                     && app.state["dockLabels"] != false
                     && self.thumbs.0.is_empty()
@@ -748,86 +996,107 @@ impl Dock {
                         );
                     }
                 }
-                if r.secondary_clicked() {
+                let point = pos2(cx, bar.top());
+                if r.secondary_clicked()
+                    || r.has_focus() && ctx.input(|i| i.modifiers.shift && i.key_pressed(Key::F10))
+                {
                     if let Some(e) = item {
-                        let mut labels = vec!["Open"];
-                        if e.handle != 0 {
-                            labels.extend(["Minimize", "Close window"]);
-                        }
-                        if e.pinned {
-                            labels.push("Unpin");
-                        } else if e.path.as_ref().is_some_and(|path| !pinned.contains(path))
-                            && pinned.len() < 12
-                        {
-                            labels.push("Pin to Dock");
-                        }
-                        match labels
-                            .get(taskbar::menu(owner, &labels).wrapping_sub(1))
-                            .copied()
-                        {
-                            Some("Open") => activate(e),
-                            Some("Minimize") => unsafe {
-                                ShowWindowAsync(e.handle as HWND, SW_MINIMIZE);
-                            },
-                            Some("Close window") => unsafe {
-                                PostMessageW(e.handle as HWND, WM_CLOSE, 0, 0);
-                            },
-                            Some("Unpin") => {
-                                set_pin(&mut app.state, key, key, title, false);
-                            }
-                            Some("Pin to Dock") => {
-                                if let Some(path) = &e.path {
-                                    pinned.push(path.clone());
-                                    app.state["dockPins"] = json!(pinned);
-                                }
-                            }
-                            _ => {}
-                        }
+                        self.clear_preview();
+                        hovered = None;
+                        self.menu =
+                            Some(Menu::for_entry(e, point, None, &app.state, self.bin_full));
+                        native::show_search(owner);
+                        ctx.request_repaint();
                     }
                 } else if widgets::fired(&r) {
+                    r.surrender_focus();
+                    hovered = None;
+                    self.clear_preview();
                     if app.state["dockBounce"] != false {
                         self.bounce = Some((key.into(), Instant::now()));
                     }
                     if let Some(e) = item {
                         if e.members.len() > 1 {
-                            let names: Vec<_> = e.members.iter().map(|(_, s)| s.as_str()).collect();
-                            if let Some((h, _)) =
-                                e.members.get(taskbar::menu(owner, &names).wrapping_sub(1))
-                            {
-                                restore(*h);
-                            }
+                            self.select_group(e, point, &app.state);
+                            clicked_group = true;
+                            anchor = cx;
+                            native::show_search(owner);
                         } else {
+                            self.drawer = None;
                             activate(e);
                         }
                     } else if more {
-                        let names: Vec<_> =
-                            entries[count..].iter().map(|e| e.title.as_str()).collect();
-                        if let Some(e) =
-                            entries[count..].get(taskbar::menu(owner, &names).wrapping_sub(1))
-                        {
-                            activate(e);
-                        }
+                        self.menu = Some(Menu::overflow(&entries[count..], point));
+                        native::show_search(owner);
+                    } else {
+                        self.drawer = (!drawer_open).then(|| Drawer::new(ctx.clone()));
                     }
                     ctx.request_repaint();
+                }
+            }
+            if let Some(drawer) = &mut self.drawer {
+                if drawer.drag.is_some() {
+                    let drop = mouse
+                        .filter(|pos| bar.expand(10.).contains(*pos))
+                        .map(|pos| slots.partition_point(|x| *x < pos.x));
+                    if let Some(i) = drop {
+                        let x = slots.get(i).map_or_else(
+                            || slots.last().copied().unwrap_or(center) + step / 2.,
+                            |v| v - step / 2.,
+                        );
+                        p.rect_filled(
+                            Rect::from_center_size(
+                                pos2(x, bar.center().y),
+                                vec2(3., bar.height() - 12.),
+                            ),
+                            2,
+                            ACCENT_TEXT,
+                        );
+                    }
+                    if let Some(pos) = mouse {
+                        drawer.drag_icon(ui, pos);
+                    }
+                    if !ctx.input(|i| i.pointer.primary_down()) {
+                        if let Some((item, i)) = drawer.drag.take().zip(drop) {
+                            let id = pin_id(&item.target);
+                            if !pin_at(
+                                &mut app.state,
+                                &entries,
+                                &order,
+                                i,
+                                &id,
+                                &item.target,
+                                &item.name,
+                            ) {
+                                self.feedback = Some(("Dock is full. Unpin an app first.", now));
+                            }
+                        }
+                        ctx.request_repaint();
+                    }
                 }
             }
             if let Some(key) = hovered {
                 self.last_hover = Some(now);
                 if self.hover.as_ref().is_none_or(|(id, _)| *id != key) {
                     self.thumbs.clear();
+                    self.preview_start = 0;
                     self.hover = Some((key, now));
                 }
             }
             let mut keep = false;
             if let Some((id, start)) = &self.hover {
-                ctx.request_repaint_after(Duration::from_millis(40));
+                if !self.locked {
+                    ctx.request_repaint_after(Duration::from_millis(40));
+                }
                 if let Some(e) = entries
                     .iter()
                     .find(|e| e.id == *id && !e.members.is_empty())
                 {
                     keep = self.dragging.is_none() && app.state["dockPreview"] != false;
                     let ready = start.elapsed().as_millis() >= WAIT.get(&app.state) as u128;
-                    if keep && ready && (self.last_hover == Some(now) || !self.thumbs.0.is_empty())
+                    if keep
+                        && (self.locked
+                            || ready && (self.last_hover == Some(now) || !self.thumbs.0.is_empty()))
                     {
                         let cols = e
                             .members
@@ -840,64 +1109,200 @@ impl Dock {
                         let left = (anchor - width * cols as f32 / 2.)
                             .clamp(6., (area.width() - 6. - width * cols as f32).max(6.));
                         let bottom = base - (stride * 1.75 - gap + 10.).min(158.);
-                        let height = (width * 0.55 + 32.).min(bottom - 4.);
+                        let height = (width * 0.55 + 43.).min(bottom - 42.);
                         let panel = Rect::from_min_size(
                             pos2(left, bottom - height),
                             vec2(width * cols as f32, height),
                         );
-                        if mouse.is_some_and(|pt| panel.contains(pt)) {
+                        let inside =
+                            mouse.is_some_and(|pt| panel.expand2(vec2(0., 38.)).contains(pt));
+                        if inside {
                             self.last_hover = Some(now);
                         }
+                        if !clicked_group && ctx.input(|i| i.pointer.any_pressed()) && !inside {
+                            keep = false;
+                        }
+                        let last = e.members.len() - cols;
+                        self.preview_start = self.preview_start.min(last);
+                        if last > 0 {
+                            let mut pager =
+                                ui.new_child(UiBuilder::new().max_rect(Rect::from_center_size(
+                                    panel.center_top() - vec2(0., 19.),
+                                    vec2(128., 34.),
+                                )));
+                            pager.painter().rect_filled(pager.max_rect(), 14, MENU);
+                            pager.horizontal_centered(|ui| {
+                                if widgets::fired(&widgets::icon_button(
+                                    ui,
+                                    icons::Icon::ChevronLeft,
+                                    "Previous windows",
+                                    30.,
+                                )) {
+                                    self.preview_start = self.preview_start.saturating_sub(cols);
+                                }
+                                ui.label(plain(
+                                    format!("{} / {}", self.preview_start + 1, e.members.len()),
+                                    12.,
+                                    TEXT,
+                                ));
+                                if widgets::fired(&widgets::icon_button(
+                                    ui,
+                                    icons::Icon::ChevronRight,
+                                    "Next windows",
+                                    30.,
+                                )) {
+                                    self.preview_start = (self.preview_start + cols).min(last);
+                                }
+                            });
+                        }
+                        let visible = &e.members[self.preview_start..self.preview_start + cols];
                         if self
                             .thumbs
                             .0
                             .keys()
-                            .any(|h| !e.members.iter().take(cols).any(|m| m.0 == *h))
+                            .any(|h| !visible.iter().any(|m| m.0 == *h))
                         {
                             self.thumbs.clear();
                         }
-                        for (j, (h, title)) in e.members.iter().take(cols).enumerate() {
+                        for (j, (h, title)) in visible.iter().enumerate() {
                             let tile = Rect::from_min_size(
                                 panel.min + vec2(j as f32 * width, 0.),
                                 vec2(width, height),
                             )
                             .shrink(2.);
+                            let body = Rect::from_min_max(tile.min + vec2(0., 34.), tile.max);
                             let response = ui
-                                .interact(tile, Id::new(("preview", h)), Sense::click())
+                                .interact(body, Id::new(("preview", h)), Sense::click())
                                 .on_hover_cursor(CursorIcon::PointingHand);
+                            response.widget_info(|| {
+                                WidgetInfo::labeled(WidgetType::Button, true, title)
+                            });
+                            if clicked_group && j == 0 {
+                                response.request_focus();
+                            }
+                            let controls = mouse.is_some_and(|pt| tile.contains(pt))
+                                || response.has_focus()
+                                || ctx.memory(|m| {
+                                    (0..3).any(|index| m.has_focus(response.id.with(index)))
+                                });
                             p.rect_filled(tile, 12, if response.hovered() { TRACK } else { MENU });
-                            let label = widgets::fitted(&p, title, semi(12.), TEXT, width - 24.);
-                            p.galley(tile.min + vec2(9., 6.), label, TEXT);
+                            if response.has_focus() {
+                                p.rect_stroke(
+                                    tile,
+                                    12,
+                                    Stroke::new(1.5_f32, ACCENT_TEXT),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            let label = widgets::fitted(
+                                &p,
+                                title,
+                                semi(12.),
+                                TEXT,
+                                width - if controls { 110. } else { 24. },
+                            );
+                            p.galley(tile.min + vec2(9., 9.), label, TEXT);
+                            if controls {
+                                if let Some(action) =
+                                    menu::preview_controls(ui, response.id, tile, *h)
+                                {
+                                    if e.owns(*h) {
+                                        action.apply(*h);
+                                        self.refreshed = None;
+                                        ctx.request_repaint_after(Duration::from_millis(120));
+                                    }
+                                }
+                            }
                             self.thumbs.show(
                                 owner,
                                 *h,
                                 Rect::from_min_max(
-                                    tile.min + vec2(7., 25.),
+                                    tile.min + vec2(7., 35.),
                                     tile.max - vec2(7., 7.),
                                 ),
                                 ctx.pixels_per_point(),
                             );
                             if widgets::fired(&response) {
+                                self.drawer = None;
                                 restore(*h);
                                 keep = false;
                             }
                         }
                     }
-                    keep &= self.last_hover.is_some_and(|t| {
-                        t.elapsed()
-                            < Duration::from_millis(if self.thumbs.0.is_empty() { 1 } else { 350 })
-                    });
+                    keep &= self.locked
+                        || self.last_hover.is_some_and(|t| {
+                            t.elapsed()
+                                < Duration::from_millis(if self.thumbs.0.is_empty() {
+                                    1
+                                } else {
+                                    350
+                                })
+                        });
                 }
             }
             if !keep {
-                self.hover = None;
-                self.thumbs.clear();
+                self.clear_preview();
+            }
+            if had_menu || self.menu.is_none() {
+                self.show_menu(ui, owner, &mut app.state);
+            }
+            if let Some((text, start)) = self.feedback {
+                let delay = Duration::from_secs(3);
+                if start.elapsed() >= delay {
+                    self.feedback = None;
+                } else {
+                    ctx.request_repaint_after(delay.saturating_sub(start.elapsed()));
+                    let rect =
+                        Rect::from_center_size(bar.center_top() - vec2(0., 26.), vec2(310., 34.));
+                    p.rect_filled(rect, 14, MENU);
+                    p.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        text,
+                        regular(13.),
+                        TEXT,
+                    );
+                }
             }
             if !ctx.input(|i| i.pointer.primary_down()) {
                 self.dragging = None;
             }
         });
     }
+}
+
+fn pin_at(
+    state: &mut Value,
+    entries: &[Entry],
+    order: &[String],
+    index: usize,
+    id: &str,
+    target: &str,
+    name: &str,
+) -> bool {
+    let list = pins(state);
+    if !list.iter().any(|p| p.eq_ignore_ascii_case(id)) {
+        if list.len() >= 12 {
+            return false;
+        }
+        set_pin(state, id, target, name, true);
+    }
+    let mut ids: Vec<_> = entries.iter().map(|e| e.id.clone()).collect();
+    let mut index = index.min(ids.len());
+    if let Some(from) = entries.iter().position(|e| e.id.eq_ignore_ascii_case(id)) {
+        ids.remove(from);
+        index -= usize::from(from < index);
+    }
+    ids.insert(index, id.into());
+    ids.extend(
+        order
+            .iter()
+            .filter(|key| !key.eq_ignore_ascii_case(id) && !entries.iter().any(|e| e.id == **key))
+            .take(64)
+            .cloned(),
+    );
+    state["dockOrder"] = json!(ids);
+    true
 }
 
 fn activate(item: &Entry) {
@@ -921,6 +1326,40 @@ fn restore(handle: usize) {
         }
         SetForegroundWindow(hwnd);
     }
+}
+
+#[test]
+fn drawer_drop_preserves_capacity_and_moves_existing_pin() {
+    let paths: Vec<_> = (0..12).map(|i| format!(r"C:\Apps\{i}.exe")).collect();
+    let entries: Vec<_> = paths
+        .iter()
+        .map(|s| Entry {
+            id: s.clone(),
+            title: String::new(),
+            members: Vec::new(),
+            pinned: true,
+            handle: 0,
+            path: Some(s.clone()),
+        })
+        .collect();
+    let mut state = json!({"dockPins":paths,"searchPins":[]});
+    let before = state.clone();
+    let extra = r"C:\Apps\new.exe";
+    assert!(!pin_at(&mut state, &entries, &[], 2, extra, extra, "New"));
+    assert_eq!(state, before);
+    assert!(pin_at(
+        &mut state,
+        &entries,
+        &[],
+        4,
+        &paths[0],
+        &paths[0],
+        "App"
+    ));
+    assert_eq!(state["dockOrder"][3], paths[0]);
+    assert_eq!(state["dockOrder"].as_array().unwrap().len(), 12);
+    assert_eq!(state["dockPins"], before["dockPins"]);
+    assert_eq!(state["searchPins"], before["searchPins"]);
 }
 
 #[test]

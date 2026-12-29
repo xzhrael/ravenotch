@@ -17,6 +17,7 @@ impl App {
             || self.dragging_files
             || self.open
             || self.notifications.height().is_some()
+            || self.usage.open
             || self.wallpaper.active
             || self.power.active()
             || (self.state["keepPlaying"] == true && (self.compact_music() || self.compact_timer()))

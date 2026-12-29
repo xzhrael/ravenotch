@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0
+
+### Added
+
+- Click the grid at the left end of the Dock to open the full-screen App Drawer. Type to find an app, press `Enter` to launch it or drag it to the Dock to pin it.
+- Ravenotch groups built-in Windows apps into folders. Drag one app onto another to create your own folder. Open a folder and press `F2` to rename it.
+- Click the percentage beside the notch to open the Usage Island. It shows remaining Codex allowances, local reset times and any reported credits. Use the circular arrow to refresh. Usage details return after the last notification preview closes.
+- Control individual windows from their previews. Click a grouped app to keep its previews open or see a window list when previews are off.
+- Right-click a Dock icon for app and window actions, including private windows in supported browsers. **End task** asks for confirmation and warns about unsaved work.
+
+### Changed
+
+- The Dock stays visible while you use the App Drawer, a Dock menu or a group of previews you clicked.
+- The Dock and App Drawer use higher-resolution app icons when available. Pinned shortcuts use the app icon without the shortcut arrow.
+- The Recycle Bin icon now reflects whether it contains items. Choose **Empty Recycle Bin** from its menu and confirm in Windows to permanently delete them.
+- Control Center groups related controls in rounded dark cards again.
+
 ## 0.7.2
 
 ### Fixed

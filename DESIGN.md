@@ -36,7 +36,11 @@ Notification previews use a second spring below the compact panel. A narrowing b
 
 ## Acceptance criteria
 
-The Dock follows the [macOS Desktop & Dock settings](https://support.apple.com/guide/mac-help/change-desktop-dock-settings-mchlp1119/mac) for magnification, running indicators and launch feedback. Spring-smoothed widths use a cosine falloff over 2.45 slots so adjacent icons move aside and keep a common baseline. All icons share a single draggable row. Windows from the same executable share an icon and appear side by side as DWM thumbnails. Windows handles minimization and restoration.
+The Dock follows the [macOS Desktop & Dock settings](https://support.apple.com/guide/mac-help/change-desktop-dock-settings-mchlp1119/mac) for magnification, running indicators and launch feedback. Spring-smoothed widths use a cosine falloff over 2.45 slots so adjacent icons move aside and keep a common baseline. The grid button stays at the left edge while the other icons can move. Windows from the same executable share an icon and appear side by side as DWM thumbnails. Hover or keyboard focus reveals controls above each thumbnail.
+
+The App Drawer covers the Dock display with a dark blur. The compact notch remains visible. Search stays above the Dock as the grid scrolls. Windows utilities share folders by default. Dragging one app onto another creates a local folder. Dragging an app to the Dock shows a blue insertion line. The grid button never moves or enters the overflow menu.
+
+The Usage Island separates from the percentage dial on either side of the notch. It shares the notification spring and gap. A notification takes the center position until the queue clears, then the allowance returns below the dial. The circular arrow refreshes the cached report. Only Control Center uses filled graphite groups around its devices, levels and shortcuts.
 
 The Focus selector reserves room below the field for up to three 30-point rows. Longer lists scroll within that space. The ChatGPT dial matches the compact island’s height and sits 3 points from its visible edge. Small percent signs leave room for semibold digits. The arc moves to the reported balance, with a bright tip for reading partial values. Mint turns amber at 25% and coral at 10%. A segmented track distinguishes missing data from zero.
 

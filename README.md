@@ -1,6 +1,6 @@
 # Ravenotch
 
-Ravenotch is a free, open-source desktop panel and Dock for Windows 11. Open the notch for media controls, tasks and system tools, or use the Dock to switch between windows.
+Ravenotch is a free, open-source desktop panel and Dock for Windows 11. Open the notch for media controls, tasks and system tools. Use the Dock to switch windows or open the [App Drawer](#app-drawer) to find and organize apps.
 
 [Download for Windows x64](../../releases/latest) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE)
 
@@ -25,7 +25,7 @@ The build requires Rust with the MSVC toolchain. Inno Setup 6 is required only t
 
 ## Install
 
-Download `Ravenotch-0.7.2-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
+Download `Ravenotch-0.8.0-Setup-x64.exe` from the [latest release](../../releases/latest). Quit Ravenotch from the tray before running the installer.
 
 The installer:
 
@@ -40,7 +40,7 @@ Uninstalling removes the application and its Start Menu shortcut. It keeps `%LOC
 
 ### Portable executable
 
-Download `Ravenotch-0.7.2-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
+Download `Ravenotch-0.8.0-Portable-x64.zip`, extract the entire archive into one folder, and run `Ravenotch.exe`.
 
 The `Ravenotch.exe` produced by the build also runs on its own. Keep `LICENSE.txt`, `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` next to it when redistributing the portable build. Only one copy of Ravenotch can run in a Windows session.
 
@@ -51,6 +51,8 @@ The application icon is the original vector mark in `assets/icon.svg`: a flat wa
 | Action | How |
 | --- | --- |
 | Open Home | Click the compact notch or press `Ctrl+Alt+Space` |
+| Open the App Drawer | Click the grid at the left end of the Dock |
+| Check remaining Codex usage | Click the percentage beside the notch when the allowance indicator is enabled |
 | Choose another shortcut key | Settings > General > Global shortcut (`Space`, `N`, `R`, or `I`) |
 | Open or close Search | `Alt+S` by default. Change it in Settings > Search. |
 | Open or close the wallpaper picker | `Alt+W` |
@@ -85,7 +87,19 @@ The picker reads JPG, JPEG and PNG files directly in the chosen folder. It loads
 
 Open **Settings > Dock** to change icon size, spacing, magnification, bounce, labels, running indicators and preview size or delay. Under **Dock background**, adjust transparency from 0 to 80% and switch background blur on or off independently of Search. With auto-hide enabled, move the pointer to the bottom center of the screen or just above the Windows taskbar to reveal the Dock. It hides in fullscreen and does not resize maximized windows.
 
-Windows with the same executable share one icon. Hover for side-by-side previews and click a preview to restore that window. Click a grouped icon for a list of all its windows. Drag any icon, including File Explorer and Recycle Bin, to change its position. Right-click to pin up to 12 apps. Ravenotch saves the order separately from pins. Apps that require a special launcher may not reopen from their executable alone.
+Hover over an app for window previews. Click a grouped icon to keep the previews open, or to see a list if previews are off. Hover over a thumbnail to minimize, maximize, restore or close that window. The available controls depend on the window.
+
+Right-click an app for actions such as **Open file location** or **New private window** in supported browsers. **End task** asks for confirmation because it closes every window in the selected process and can discard unsaved work. The Recycle Bin icon reflects its contents. Right-click a full bin to empty it after Windows asks for confirmation.
+
+### App Drawer
+
+Click the grid at the left edge of the Dock to open the full-screen App Drawer. It lists Start Menu shortcuts and Windows apps alphabetically. Ravenotch groups built-in apps into **Windows Tools**, **Windows Accessories** and **Windows Apps** when available. The search field stays above the Dock as you scroll.
+
+Type in **All apps** to search across folders. Inside a folder, typing filters its contents. Use the arrow keys to select an app and `Enter` to launch it. Right-click or press `Shift+F10` for actions. Press `Esc` to dismiss a menu, clear a search, leave a folder or close the Drawer.
+
+Drag an app onto another to create a folder. Type a name and press `Enter`. To rename a folder, open it and click its title or press `F2`. Drop apps on the folder to add them. To move an app out, drag it to **All apps** or choose **Remove from folder**. Grouping apps leaves the original shortcuts in place.
+
+Drag an app to the blue insertion line on the Dock to pin it. The Dock holds up to 12 pins. Search pins are independent. Drag Dock icons to rearrange them. The grid stays on the left.
 
 ### Idle memory
 
@@ -95,7 +109,9 @@ When the Dock finishes hiding, Ravenotch releases its window, icon cache and dra
 
 Enable **Settings > Online services > Show remaining allowance via Codex**. Ravenotch uses your existing ChatGPT session in Codex. If needed, choose **Sign in with ChatGPT via Codex**. Ravenotch checks PATH, `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`, then `tools\codex.exe` beside Ravenotch. Install the [Codex CLI](https://developers.openai.com/codex/cli/) separately.
 
-The compact indicator shows the percentage left in the first available rate-limit window. Click to refresh or change sides in Settings. Online services shows additional periods, reset times and credit balance when reported. `N/A` means no percentage was available. Plan limits may vary and cannot be converted into an exact token count.
+The indicator shows the percentage left in the first available rate-limit window. Click it to open the Usage Island on the same side of the notch. It shows the periods Codex reports, local reset times and any credit balance. Use the circular arrow to refresh. Ravenotch also checks every five minutes.
+
+Notification previews temporarily replace the Usage Island. It returns when the last preview closes. Click the indicator again, click outside or press `Esc` to close usage details. `N/A` means no percentage was available. Plan limits may vary and cannot be converted into an exact token count.
 
 ### Taskbar
 
@@ -159,6 +175,7 @@ Ravenotch uses no account, analytics, telemetry, or crash reporting. It contacts
 Local data lives in `%LOCALAPPDATA%\Ravenotch`:
 
 - `state.json` stores settings, tasks, events, page order, the quick note, selected city and coordinates, focus timer state, and saved translation direction.
+- Dock and Search pins and App Drawer folder assignments also live in `state.json`. They can include local shortcut paths and custom folder names. Keep this file out of public bug reports.
 - `Shelf\` stores independent copies of files added to File Shelf. Removing a shelf copy does not touch the original file.
 - `state.bak` is created when an existing state file cannot be read, so the previous data remains available.
 
@@ -229,7 +246,7 @@ To measure the current session instead, run `.\tests\measure.ps1 -AllProcesses -
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 ```
 
-The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.7.2-Setup-x64.exe`. Git ignores `dist\` and `target\`.
+The script rebuilds the release binary into `target\package`, checks the executable for local build paths, compiles the per-user x64 installer, and prints its SHA-256 hash. Output goes to `dist\Ravenotch-0.8.0-Setup-x64.exe`. Git ignores `dist\` and `target\`.
 
 The installer definition is in `packaging\Ravenotch.iss`. It uses a stable application ID for upgrades and includes `Inter-OFL.txt`, `Fluent-MIT.txt` and `Meteocons-MIT.txt` beside the installed executable.
 
@@ -238,7 +255,8 @@ The installer definition is in `packaging\Ravenotch.iss`. It uses a stable appli
 | Path | Contents |
 | --- | --- |
 | `src\main.rs` | Window lifecycle, page routing, persistence, shared state |
-| `src\dock.rs`, `src\usage.rs` | Dock and optional ChatGPT allowance indicator |
+| `src\dock.rs`, `src\dock\` | Dock, App Drawer, folders, menus and window previews |
+| `src\usage.rs` | Codex usage reports, percentage indicator and Usage Island |
 | `src\native.rs` | Win32 integration: layered surface, app bar, tray, hotkey, clipboard, startup entry |
 | `src\desktop.rs` | Event loop, winit window, software-rendered presentation |
 | `src\pages.rs`, `src\home.rs`, `src\strip.rs` | Pages, Home, compact view, and navigation |

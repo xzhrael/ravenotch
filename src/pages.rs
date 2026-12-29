@@ -123,15 +123,17 @@ fn control_tile(
     p.rect_filled(
         rect,
         CornerRadius::same(RADIUS_CARD),
-        Color32::from_white_alpha(
-            (tween(ui.ctx(), tile.id.with("hover"), tile.hovered(), 0.14) * 22.) as u8,
+        widgets::mix(
+            CARD,
+            CARD_HI,
+            tween(ui.ctx(), tile.id.with("hover"), tile.hovered(), 0.14),
         ),
     );
     let x = rect.left() + 57.;
     let btn = Rect::from_center_size(pos2(rect.left() + 29., rect.center().y), Vec2::splat(38.));
     p.circle_filled(btn.center(), 19., fill);
     icons::draw(&p, which, btn.center(), 20., icon_color);
-    let clicked = tile.clicked();
+    let clicked = widgets::fired(&tile);
     if clicked {
         tile.surrender_focus();
     }
@@ -181,7 +183,7 @@ fn quick_tile(
     p.rect_filled(
         paint,
         CornerRadius::same(RADIUS_CARD),
-        Color32::from_white_alpha((hover * 22.) as u8),
+        widgets::mix(CARD, CARD_HI, hover),
     );
     if resp.has_focus() {
         p.rect_stroke(
@@ -433,7 +435,10 @@ impl App {
                 vec2(width - 222., 82.),
                 Layout::top_down(Align::Min),
                 |ui| {
-                    let sound_frame = Frame::new().inner_margin(Margin::symmetric(0, 4));
+                    let sound_frame = Frame::new()
+                        .fill(CARD)
+                        .corner_radius(RADIUS_CARD)
+                        .inner_margin(Margin::symmetric(0, 4));
                     sound_frame.show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.;
@@ -485,6 +490,8 @@ impl App {
             let mut v = stored as f32;
             ui.add_space(4.);
             Frame::new()
+                .fill(CARD)
+                .corner_radius(RADIUS_CARD)
                 .inner_margin(Margin::symmetric(0, 9))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1262,7 +1269,7 @@ impl App {
                 ("usageLeft", "Place the indicator on the left"),
             ],
         );
-        ui.label(plain("Uses your signed-in Codex CLI to check ChatGPT limits every five minutes. Click the indicator to refresh.", 13., TEXT_2));
+        ui.label(plain("Codex checks your limits every five minutes. Click the percentage to see reset times or refresh.", 13., TEXT_2));
         if self.state["chatgptUsage"] == true {
             ui.label(plain(self.usage.details(), 13., TEXT));
         }

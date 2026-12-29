@@ -77,9 +77,9 @@ enum Source {
     File,
 }
 #[derive(Clone, Debug)]
-struct Item {
-    name: String,
-    target: String,
+pub(super) struct Item {
+    pub name: String,
+    pub target: String,
     source: Source,
 }
 impl Item {
@@ -281,10 +281,11 @@ fn installed(stop: &AtomicBool, mut add: impl FnMut(Item)) -> windows::core::Res
                 name(&item, SIGDN_NORMALDISPLAY),
                 name(&item, SIGDN_PARENTRELATIVEPARSING),
             ) {
-                if id.contains('!') && !id.contains('\\') {
+                let target = format!("shell:AppsFolder\\{id}");
+                if dock::pinnable(&target) {
                     add(Item {
                         name,
-                        target: format!("shell:AppsFolder\\{id}"),
+                        target,
                         source: Source::App,
                     });
                 }
@@ -294,6 +295,58 @@ fn installed(stop: &AtomicBool, mut add: impl FnMut(Item)) -> windows::core::Res
     Ok(())
 }
 
+pub(super) fn applications(stop: &AtomicBool) -> Vec<Item> {
+    use windows::Win32::System::Com::*;
+    let paths = ["APPDATA", "ProgramData"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs"))
+        .collect();
+    let mut apps = std::collections::BTreeMap::new();
+    let mut blocked = std::collections::HashSet::new();
+    unsafe {
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        walk(paths, true, stop, |app| {
+            let name = app.name.to_lowercase();
+            if com && app.target.to_ascii_lowercase().ends_with(".lnk") {
+                if let Some(target) = dock::shortcut_path(&app.target) {
+                    if !application_target(&target) {
+                        blocked.insert(name);
+                        return;
+                    }
+                }
+            }
+            apps.entry(name).or_insert(app);
+        });
+        if com {
+            let _ = installed(stop, |app| {
+                let name = app.name.to_lowercase();
+                if !blocked.contains(&name) {
+                    apps.entry(name).or_insert(app);
+                }
+            });
+            CoUninitialize();
+        }
+    }
+    apps.into_values().collect()
+}
+fn application_target(target: &str) -> bool {
+    std::path::Path::new(target).extension().is_some_and(|ext| {
+        ["exe", "com", "msc", "cpl", "cmd", "bat", "appref-ms"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+    })
+}
+
+#[test]
+fn drawer_excludes_document_and_folder_shortcuts() {
+    assert!(application_target(r"C:\Tools\Editor.EXE"));
+    assert!(!application_target(r"C:\Notes\private.docx"));
+    assert!(!application_target(r"C:\Documents"));
+    assert!(!application_target(r"C:\Tools\Help.chm"));
+    assert!(dock::pinnable("shell:AppsFolder\\Vendor.DesktopApp"));
+    assert!(!dock::pinnable("shell:AppsFolder\\..\\Downloads"));
+}
 fn file_roots(state: &Value) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for key in ["USERPROFILE", "OneDrive", "PUBLIC"] {
@@ -328,7 +381,7 @@ struct Results {
     rows: Vec<Item>,
     scanning: bool,
 }
-fn toggle_search_pin(state: &mut Value, item: &Item) {
+pub(super) fn toggle_search_pin(state: &mut Value, item: &Item) {
     let mut pins = state["searchPins"].as_array().cloned().unwrap_or_default();
     let count = pins.len();
     pins.retain(|p| p["target"] != item.target);
@@ -618,29 +671,10 @@ impl Search {
                 }
             };
             if apps {
-                let paths = ["APPDATA", "ProgramData"]
-                    .into_iter()
-                    .filter_map(std::env::var_os)
-                    .map(|p| PathBuf::from(p).join(r"Microsoft\Windows\Start Menu\Programs"))
-                    .collect();
-                let mut seen = std::collections::HashSet::new();
-                walk(paths, true, &cancel, |app| {
-                    if seen.insert(app.name.to_lowercase()) {
-                        items.add(app);
-                    }
-                });
-                update(&items, &mut query, true);
-                use windows::Win32::System::Com::*;
-                unsafe {
-                    if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() {
-                        let _ = installed(&cancel, |app| {
-                            if seen.insert(app.name.to_lowercase()) {
-                                items.add(app);
-                            }
-                        });
-                        CoUninitialize();
-                    }
+                for app in applications(&cancel) {
+                    items.add(app);
                 }
+                update(&items, &mut query, true);
             }
             let mut indexed = !files && !folders;
             loop {
